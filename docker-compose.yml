@@ -35,39 +35,23 @@ services:
       timeout: 10s
       retries: 20
 
-  minio:
-    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
-    container_name: ecosort-minio
-    command: server /data --console-address ":9001"
-    environment:
-      - MINIO_ROOT_USER=${MINIO_ACCESS_KEY:-ecosort}
-      - MINIO_ROOT_PASSWORD=${MINIO_SECRET_KEY:-ecosort123}
+  # O projeto original usava MinIO, mas as imagens minio/minio e minio/mc
+  # foram removidas do Docker Hub em 2026. SeaweedFS e um object storage
+  # mantido e compativel com a API do S3; o codigo (boto3) nao muda.
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.22
+    container_name: ecosort-seaweedfs
+    command: "server -s3 -dir=/data -ip.bind=0.0.0.0 -master.volumeSizeLimitMB=1024"
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "8333:8333"   # API S3
+      - "8888:8888"   # Filer UI (navegar pelos buckets em /buckets)
     volumes:
-      - minio-data:/data
+      - seaweedfs-data:/data
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9333/cluster/status || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 12
-
-  minio-init:
-    image: minio/mc:RELEASE.2025-04-16T18-13-26Z
-    container_name: ecosort-minio-init
-    depends_on:
-      minio:
-        condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 ${MINIO_ACCESS_KEY:-ecosort} ${MINIO_SECRET_KEY:-ecosort123};
-      mc mb -p local/${MINIO_BUCKET_BRONZE:-bronze} || true;
-      mc mb -p local/${MINIO_BUCKET_SILVER:-silver} || true;
-      mc mb -p local/${MINIO_BUCKET_GOLD:-gold} || true;
-      mc anonymous set download local/${MINIO_BUCKET_GOLD:-gold} || true;
-      echo 'MinIO buckets prontos.';
-      "
 
   prefect-server:
     build:
@@ -94,8 +78,8 @@ services:
       dockerfile: Dockerfile
     container_name: ecosort-pipeline
     depends_on:
-      minio-init:
-        condition: service_completed_successfully
+      seaweedfs:
+        condition: service_healthy
       kafka:
         condition: service_healthy
       prefect-server:
@@ -165,8 +149,8 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
+      seaweedfs:
+        condition: service_healthy
     env_file:
       - .env
     environment:
@@ -177,5 +161,5 @@ services:
     command: python -m ecosort.ingestion.kafka_consumer --continuous
 
 volumes:
-  minio-data:
+  seaweedfs-data:
   metabase-data:

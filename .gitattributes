@@ -1,0 +1,11 @@
+# Normaliza quebras de linha: o repositório guarda tudo em LF.
+* text=auto eol=lf
+
+# Arquivos binários: nunca converter.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.parquet binary
+*.duckdb binary
+*.onnx binary
+*.zip binary

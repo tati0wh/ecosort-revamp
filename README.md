@@ -1,4 +1,71 @@
-# EcoSort — Lakehouse Docker Ready
+# EcoSort — Lakehouse de triagem de resíduos (revamp)
+
+> **Este repositório é um fork** de [leonardoamaral90/uniceub_ecosort_eng216](https://github.com/leonardoamaral90/uniceub_ecosort_eng216), projeto desenvolvido por **Tatiana** e **Leonardo Amaral** na disciplina ENG216 do UniCEUB (2026).
+> O revamp é um trabalho de portfólio de engenharia de dados feito por Tatiana ([@tati0wh](https://github.com/tati0wh)), com autorização do Leonardo.
+> O estado do projeto antes do revamp está preservado na tag `v1.0-original` e todo o histórico de commits foi mantido.
+
+## Original × Revamp
+
+| Tema | Projeto original (Tatiana e Leonardo) | Revamp (Tatiana) |
+|---|---|---|
+| Classificação das imagens | **Simulada**: `predicted_class` = classe verdadeira e `confidence` sorteada entre 0,72 e 0,99 (streaming) ou fixa em 1,0 (batch) | Modelo de visão computacional real (transfer learning), treinado com GPU gratuita e executado em CPU com ONNX dentro do pipeline |
+| Qualidade | Great Expectations sobre a Silver; testes dbt básicos | Qualidade do modelo tratada como qualidade de dados: matriz de confusão por classe, fila de revisão humana para baixa confiança, monitoramento da confiança no tempo |
+| Streaming | Kafka + Zookeeper (Confluent 7.6) | Redpanda |
+| Armazenamento | MinIO local (compatível com S3) | SeaweedFS local (o MinIO saiu do Docker Hub) e Amazon S3 com infraestrutura em Terraform e alertas de custo |
+| Engenharia | Sem testes automatizados nem CI | Testes, CI com GitHub Actions, idempotência e contrato de dados |
+
+## Roteiro do revamp
+
+| # | Etapa | Status |
+|---|---|---|
+| 0 | Fork, linha de base reproduzível e atribuição | ✅ concluída |
+| 1 | Testes (pytest, ruff) e CI com GitHub Actions | ⏳ |
+| 2 | Redpanda no lugar de Kafka + Zookeeper | ⏳ |
+| 3 | Contrato de dados (`true_class` × `predicted_class`) e idempotência | ⏳ |
+| 4 | Preparação do dataset para ML: deduplicação e split determinístico | ⏳ |
+| 5 | Treino do modelo (Kaggle Notebooks) e exportação para ONNX | ⏳ |
+| 6 | Modelo dentro do pipeline (batch e streaming) | ⏳ |
+| 7 | Qualidade do modelo como qualidade de dados + revisão humana | ⏳ |
+| 8 | Fundação na AWS com Terraform (orçamento, S3, IAM) | ⏳ |
+| 9 | Armazenamento local → Amazon S3 | ⏳ |
+| 10 | Fechamento: arquitetura, custos e aprendizados | ⏳ |
+
+## Como executar (revamp)
+
+Pré-requisitos: Docker Desktop. Credenciais do Kaggle são opcionais; sem elas, o pipeline gera uma amostra sintética.
+
+```powershell
+Copy-Item .env.example .env
+docker compose up --build
+```
+
+| Serviço | URL |
+|---|---|
+| SeaweedFS (navegar pelos buckets em `/buckets`) | http://localhost:8888 |
+| Prefect UI | http://localhost:4200 |
+| Great Expectations Data Docs | http://localhost:8088 |
+| Metabase | http://localhost:3000 |
+
+As instruções do projeto original estão preservadas mais abaixo como registro histórico; onde divergirem, valem as desta seção.
+
+## Decisões e aprendizados
+
+### Etapa 0 — Fork e linha de base
+
+- **Fork em vez de repositório novo:** o selo "forked from" deixa a origem do projeto explícita e preserva o histórico e a autoria de cada commit. A troca é que commits em forks não contam no gráfico de contribuições do GitHub, o que é um detalhe menor perto da transparência.
+- **Tag `v1.0-original`:** congela o ponto de partida. Qualquer pessoa pode comparar o antes e o depois com `git diff v1.0-original`.
+- **Remote `upstream`:** aponta para o repositório do Leonardo, caso ele publique algo novo que valha trazer.
+- **`.gitattributes` com `eol=lf`:** no Windows, o Git pode converter arquivos para CRLF no checkout. Um `run_pipeline.sh` com CRLF quebra dentro do container Linux (`bash\r: No such file or directory`). O arquivo força LF para scripts e código, independente da configuração de quem clonar.
+- **MinIO → SeaweedFS:** ao tentar rodar a linha de base, o `docker compose up` falhou com `pull access denied for minio/minio, repository does not exist`. O MinIO deixou de publicar imagens da edição comunitária e, em 2026, removeu `minio/minio` e `minio/mc` do Docker Hub. O projeto original, portanto, não roda mais como estava. Troquei pelo SeaweedFS, que é mantido, open source (Apache 2.0) e compatível com a API do S3: o código Python (boto3) não mudou, só o endereço. O container `minio-init` saiu porque o próprio pipeline já cria os buckets (`ensure_buckets`), e com ele saiu o download anônimo do bucket `gold`. Aprendizado: imagens de terceiros são dependências que podem sumir; versão fixada não protege contra a remoção do repositório.
+- **Problemas encontrados na leitura do código original** (serão tratados nas próximas etapas):
+  - verdade e previsão misturadas numa única coluna `class_label` na Silver, o que impede medir acertos;
+  - reexecutar o pipeline duplica os registros batch (novo `batch_id` e `event_timestamp` a cada execução escapam do `dropDuplicates`);
+  - Spark e dbt leem do disco local; o object storage recebe cópias, não é a fonte de leitura;
+  - README cita versões do Metabase diferentes das do Dockerfile, e o dashboard não está versionado.
+
+---
+
+## Projeto original — EcoSort Lakehouse Docker Ready
 
 Implementação funcional do protótipo EcoSort, seguindo os documentos do repositório `leonardoamaral90/uniceub_ecosort_eng216` e usando a base Kaggle `sumn2u/garbage-classification-v2`.
 
@@ -17,7 +84,7 @@ A proposta implementada é um pipeline local em Docker Compose com:
 
 ---
 
-## 1. Pré-requisitos
+### 1. Pré-requisitos
 
 Instale:
 
@@ -33,9 +100,9 @@ Será baixado um arquivo chamado `kaggle.json`.
 
 ---
 
-## 2. Como executar
+### 2. Como executar
 
-### Passo 1 — configurar ambiente
+#### Passo 1 — configurar ambiente
 
 Copie o arquivo de exemplo:
 
@@ -49,7 +116,7 @@ No Windows PowerShell:
 Copy-Item .env.example .env
 ```
 
-### Passo 2 — colocar credencial Kaggle
+#### Passo 2 — colocar credencial Kaggle
 
 Crie a pasta `kaggle` e coloque o arquivo `kaggle.json` dentro dela:
 
@@ -66,7 +133,7 @@ KAGGLE_USERNAME=seu_usuario
 KAGGLE_KEY=sua_chave
 ```
 
-### Passo 3 — subir tudo
+#### Passo 3 — subir tudo
 
 ```bash
 docker compose up --build
@@ -78,7 +145,7 @@ Esse comando inicia toda a stack e executa automaticamente o fluxo principal do 
 
 ---
 
-## 3. URLs locais
+### 3. URLs locais
 
 | Serviço | URL | Usuário/Senha padrão |
 |---|---|---|
@@ -89,15 +156,15 @@ Esse comando inicia toda a stack e executa automaticamente o fluxo principal do 
 
 ---
 
-## 4. Configurando o dashboard no Metabase
+### 4. Configurando o dashboard no Metabase
 
 O Metabase requer configuração manual no primeiro acesso:
 
-### 4.1 — Criar conta
+#### 4.1 — Criar conta
 
 Acesse http://localhost:3000 e clique em **Let's get started**. Preencha nome, e-mail e senha (podem ser fictícios para uso local).
 
-### 4.2 — Conectar o DuckDB
+#### 4.2 — Conectar o DuckDB
 
 Na etapa **Add your data**, selecione **DuckDB** e preencha:
 
@@ -110,7 +177,7 @@ Clique em **Connect database**.
 
 > Se o driver DuckDB não aparecer na lista, aguarde o container finalizar o download do plugin (pode levar 1–2 minutos) e recarregue a página.
 
-### 4.3 — Dashboard de Gestão de Resíduos
+#### 4.3 — Dashboard de Gestão de Resíduos
 
 Após conectar o banco, acesse **Our analytics** e abra o dashboard **EcoSort — Gestão de Resíduos**, que exibe:
 
@@ -123,7 +190,7 @@ Após conectar o banco, acesse **Our analytics** e abra o dashboard **EcoSort �
 
 ---
 
-## 5. Ordem correta de execução da arquitetura
+### 5. Ordem correta de execução da arquitetura
 
 A orquestração principal fica em `src/ecosort/orchestration/flows.py` e executa:
 
@@ -140,7 +207,7 @@ A orquestração principal fica em `src/ecosort/orchestration/flows.py` e execut
 
 ---
 
-## 6. Estrutura principal
+### 6. Estrutura principal
 
 ```text
 .
@@ -175,7 +242,7 @@ A orquestração principal fica em `src/ecosort/orchestration/flows.py` e execut
 
 ---
 
-## 7. Modo amostra
+### 7. Modo amostra
 
 Por padrão, `ECOSORT_ALLOW_SAMPLE_DATA=true` no `.env.example`. Isso permite que a stack suba mesmo sem credenciais Kaggle, gerando uma pequena amostra sintética para validar Docker, MinIO, Prefect, Spark, GE, dbt, DuckDB e Metabase.
 
@@ -187,7 +254,7 @@ ECOSORT_ALLOW_SAMPLE_DATA=false
 
 ---
 
-## 8. Comandos úteis
+### 8. Comandos úteis
 
 Executar apenas o pipeline novamente:
 
@@ -229,7 +296,7 @@ Remove-Item -Recurse -Force data
 
 ---
 
-## 9. Observações importantes
+### 9. Observações importantes
 
 - O Spark roda em modo `local[*]`, como previsto nos documentos do projeto.
 - A camada Silver é gravada em Delta Lake e exportada também como Parquet para viabilizar dbt/DuckDB local.
