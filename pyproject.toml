@@ -19,3 +19,4 @@ ignore = ["E501"]
 pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = ["integration: precisa de um broker Redpanda/Kafka rodando (ECOSORT_TEST_KAFKA_BOOTSTRAP)"]

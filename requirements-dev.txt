@@ -3,3 +3,5 @@
 pytest==9.2.0
 ruff==0.17.6
 Pillow==10.4.0
+# Cliente do broker: os testes de unidade usam objetos falsos, mas importam o modulo de transporte.
+confluent-kafka==2.16.2

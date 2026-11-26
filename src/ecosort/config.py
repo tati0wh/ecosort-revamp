@@ -39,8 +39,9 @@ class Settings:
     minio_bucket_silver: str = os.getenv("MINIO_BUCKET_SILVER", "silver")
     minio_bucket_gold: str = os.getenv("MINIO_BUCKET_GOLD", "gold")
 
-    kafka_bootstrap_servers: str = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
+    kafka_bootstrap_servers: str = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "redpanda:9092")
     kafka_topic: str = os.getenv("KAFKA_TOPIC", "residuos-eventos")
+    kafka_consumer_group: str = os.getenv("KAFKA_CONSUMER_GROUP", "ecosort-bronze-writer")
     stream_events_on_pipeline: int = _int("ECOSORT_STREAM_EVENTS_ON_PIPELINE", 25)
     stream_seconds: int = _int("ECOSORT_STREAM_SECONDS", 20)
 

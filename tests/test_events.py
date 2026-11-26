@@ -1,0 +1,102 @@
+"""Lógica pura dos eventos de câmera (src/ecosort/streaming/events.py)."""
+
+from __future__ import annotations
+
+import random
+from datetime import UTC, datetime
+
+import pytest
+
+from ecosort.streaming import events
+from ecosort.streaming.events import InventoryItem
+
+AGORA = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
+ITEM = InventoryItem("plastic", "garbage-dataset/plastic/p1.jpg")
+
+
+def test_build_inventory_lista_imagens_com_caminho_relativo(tmp_path, make_image):
+    make_image(tmp_path / "garbage-dataset" / "plastic" / "a.jpg")
+    make_image(tmp_path / "garbage-dataset" / "Battery" / "b.png")
+    (tmp_path / "garbage-dataset" / "plastic" / "leia-me.txt").write_text("x")
+
+    inventory = events.build_inventory(tmp_path)
+
+    assert inventory == [
+        InventoryItem("battery", "garbage-dataset/Battery/b.png"),
+        InventoryItem("plastic", "garbage-dataset/plastic/a.jpg"),
+    ]
+
+
+def test_build_inventory_vazio_falha(tmp_path):
+    with pytest.raises(RuntimeError, match="vazio"):
+        events.build_inventory(tmp_path)
+
+
+def test_evento_tem_o_contrato_esperado():
+    event = events.simulate_camera_event(ITEM, random.Random(42), AGORA)
+
+    assert set(event) == {
+        "event_id", "camera_id", "timestamp", "image_path", "predicted_class", "class_label",
+        "class_label_normalized", "recyclable", "confidence", "route_id", "turno_simulado", "source_type",
+    }
+    assert event["timestamp"] == "2026-11-26T12:00:00+00:00"
+    assert event["image_path"] == ITEM.image_path
+    assert event["class_label"] == "Plastic"
+    assert event["class_label_normalized"] == "plastic"
+    assert event["recyclable"] is True
+    assert event["camera_id"] in events.CAMERAS
+    assert event["turno_simulado"] in events.TURNOS
+    assert event["route_id"] in {f"ROTA-{n:02d}" for n in range(1, events.N_ROTAS + 1)}
+    assert event["source_type"] == "streaming"
+
+
+def test_classificacao_ainda_e_simulada():
+    # Documenta o comportamento herdado do original, que a etapa 6 substitui:
+    # a "previsão" é a classe verdadeira e a confiança é sorteada.
+    confiancas = []
+    for seed in range(200):
+        event = events.simulate_camera_event(ITEM, random.Random(seed), AGORA)
+        assert event["predicted_class"] == event["class_label"]
+        confiancas.append(event["confidence"])
+    assert 0.72 <= min(confiancas) and max(confiancas) <= 0.99
+
+
+def test_mesma_semente_gera_o_mesmo_evento():
+    a = events.simulate_camera_event(ITEM, random.Random(7), AGORA)
+    b = events.simulate_camera_event(ITEM, random.Random(7), AGORA)
+    c = events.simulate_camera_event(ITEM, random.Random(8), AGORA)
+
+    assert a == b
+    assert a["event_id"] != c["event_id"]
+
+
+def test_bateria_nao_e_reciclavel():
+    event = events.simulate_camera_event(InventoryItem("battery", "x/b.jpg"), random.Random(1), AGORA)
+    assert event["recyclable"] is False
+
+
+def test_serializacao_ida_e_volta_preserva_acentos():
+    event = events.simulate_camera_event(ITEM, random.Random(3), AGORA)
+    event["observacao"] = "garrafa amassada, rótulo de papelão"
+
+    payload = events.encode_event(event)
+
+    assert isinstance(payload, bytes)
+    assert events.decode_event(payload) == event
+    assert events.event_key(event) == event["event_id"].encode()
+
+
+def test_to_bronze_record_acrescenta_linhagem_sem_alterar_o_original():
+    event = events.simulate_camera_event(ITEM, random.Random(5), AGORA)
+    original = dict(event)
+
+    record = events.to_bronze_record(event, topic="residuos-eventos", partition=2, offset=41, ingested_at=AGORA)
+
+    assert event == original  # não altera o dicionário recebido
+    assert record["kafka_topic"] == "residuos-eventos"
+    assert record["kafka_partition"] == 2
+    assert record["kafka_offset"] == 41
+    assert record["ingestion_timestamp"] == AGORA.isoformat()
+    assert record["event_timestamp"] == event["timestamp"]
+    assert record["image_id"] == event["event_id"]
+    assert record["source_type"] == "streaming"

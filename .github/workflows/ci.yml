@@ -29,7 +29,44 @@ jobs:
         run: ruff check .
 
       - name: Testes de unidade
-        run: pytest
+        run: pytest -m "not integration"
+
+  integracao-redpanda:
+    name: Integração com Redpanda
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Instalar dependências de desenvolvimento
+        run: pip install -r requirements-dev.txt
+
+      # Um Redpanda descartável, só para os testes. Ele morre com a máquina do CI.
+      - name: Subir Redpanda
+        run: |
+          docker run -d --name redpanda -p 9092:9092 \
+            docker.redpanda.com/redpandadata/redpanda:v26.2.2 \
+            redpanda start --mode dev-container --smp 1 --memory 1G \
+            --kafka-addr PLAINTEXT://0.0.0.0:9092 \
+            --advertise-kafka-addr PLAINTEXT://localhost:9092
+          for i in $(seq 1 30); do
+            if docker exec redpanda rpk cluster health | grep -Eq 'Healthy:.+true'; then
+              echo "Redpanda pronto"; exit 0
+            fi
+            sleep 2
+          done
+          docker logs redpanda
+          exit 1
+
+      - name: Testes de integração
+        run: pytest -m integration -v
+        env:
+          ECOSORT_TEST_KAFKA_BOOTSTRAP: localhost:9092
 
   compose:
     name: Validar docker-compose

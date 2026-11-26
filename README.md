@@ -12,7 +12,7 @@
 |---|---|---|
 | Classificação das imagens | **Simulada**: `predicted_class` = classe verdadeira e `confidence` sorteada entre 0,72 e 0,99 (streaming) ou fixa em 1,0 (batch) | Modelo de visão computacional real (transfer learning), treinado com GPU gratuita e executado em CPU com ONNX dentro do pipeline |
 | Qualidade | Great Expectations sobre a Silver; testes dbt básicos | Qualidade do modelo tratada como qualidade de dados: matriz de confusão por classe, fila de revisão humana para baixa confiança, monitoramento da confiança no tempo |
-| Streaming | Kafka + Zookeeper (Confluent 7.6) | Redpanda |
+| Streaming | Kafka + Zookeeper (Confluent 7.6) e `kafka-python` | Redpanda + Redpanda Console, `confluent-kafka`, commit de offset só depois de gravar e teste de integração no CI |
 | Armazenamento | MinIO local (compatível com S3) | SeaweedFS local (o MinIO saiu do Docker Hub) e Amazon S3 com infraestrutura em Terraform e alertas de custo |
 | Engenharia | Sem testes automatizados nem CI | Testes, CI com GitHub Actions, idempotência e contrato de dados |
 
@@ -22,7 +22,7 @@
 |---|---|---|
 | 0 | Fork, linha de base reproduzível e atribuição | ✅ concluída |
 | 1 | Testes (pytest, ruff) e CI com GitHub Actions | ✅ concluída |
-| 2 | Redpanda no lugar de Kafka + Zookeeper | ⏳ |
+| 2 | Redpanda no lugar de Kafka + Zookeeper | ✅ concluída |
 | 3 | Contrato de dados (`true_class` × `predicted_class`) e idempotência | ⏳ |
 | 4 | Preparação do dataset para ML: deduplicação e split determinístico | ⏳ |
 | 5 | Treino do modelo (Kaggle Notebooks) e exportação para ONNX | ⏳ |
@@ -44,6 +44,7 @@ docker compose up --build
 | Serviço | URL |
 |---|---|
 | SeaweedFS (navegar pelos buckets em `/buckets`) | http://localhost:8888 |
+| Redpanda Console (tópicos, mensagens e grupos) | http://localhost:8086 |
 | Prefect UI | http://localhost:4200 |
 | Great Expectations Data Docs | http://localhost:8088 |
 | Metabase | http://localhost:3000 |
@@ -55,14 +56,21 @@ Na primeira vez, se for usar os serviços de streaming avulsos (`--profile strea
 Os testes de unidade rodam direto no Windows, num ambiente virtual com poucas dependências:
 
 ```powershell
-py -3.12 -m venv .venv
+python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements-dev.txt
 ruff check .
-pytest
+pytest -m "not integration"
 ```
 
-O mesmo roda no GitHub Actions a cada push (`.github/workflows/ci.yml`), junto com a validação do `docker-compose.yml`.
+Os testes de integração precisam de um Redpanda rodando. Com a stack no ar:
+
+```powershell
+$env:ECOSORT_TEST_KAFKA_BOOTSTRAP = "localhost:29092"
+pytest -m integration -v
+```
+
+O mesmo roda no GitHub Actions a cada push (`.github/workflows/ci.yml`): lint e testes de unidade, testes de integração contra um Redpanda descartável e validação do `docker-compose.yml`.
 
 As instruções do projeto original estão preservadas mais abaixo como registro histórico; onde divergirem, valem as desta seção.
 
@@ -90,6 +98,18 @@ As instruções do projeto original estão preservadas mais abaixo como registro
 - **Ruff com regras escolhidas** (`pyproject.toml`): erros reais (pyflakes), estilo básico, ordem dos imports e armadilhas comuns (bugbear). A correção automática removeu dois imports sem uso e reorganizou um bloco de imports; nenhuma lógica mudou. Linhas longas e formatação automática (`ruff format`) ficaram para depois, para não gerar um diff gigante agora.
 - **Uma imagem Docker para todos os serviços Python:** antes, `prefect-server`, `pipeline`, `kafka-producer` e `kafka-consumer` tinham `build:` cada um, e o Docker gerava uma cópia da imagem (vários GB) para cada. Na linha de base isso contribuiu para lotar o disco. Agora só o `pipeline` constrói `ecosort-app:local` e os outros reaproveitam (`pull_policy: never`).
 - **Achado:** os valores padrão de `Settings` (`config.py`) são lidos das variáveis de ambiente **no momento do import**, não quando `Settings()` é criado. Mudar uma variável depois do import não tem efeito. Os testes contornam passando os caminhos no construtor; a correção fica para a etapa do contrato de dados.
+
+### Etapa 2 — Redpanda no lugar de Kafka + Zookeeper
+
+- **Um container no lugar de dois:** o Redpanda implementa o protocolo do Kafka num único binário, sem Zookeeper (que coordenava os brokers do Kafka antigo). Para o código, nada muda: ele continua falando "Kafka". A sugestão já estava no `docs/06-consideracoes.md` do projeto original. A imagem vem do registro da própria Redpanda (`docker.redpanda.com`), e não do Docker Hub, para não repetir o problema do MinIO.
+- **Dois endereços do broker:** containers usam `redpanda:9092`; programas no Windows usam `localhost:29092`. O broker precisa anunciar o endereço certo para cada lado (`--advertise-kafka-addr`), senão o cliente conecta no primeiro e se perde no segundo. As portas 19092 e 8085 ficaram livres para o brechó; o Console deste projeto fica na 8086.
+- **`kafka-python` → `confluent-kafka`:** o `kafka-python` 2.0.2 era de 2020. O `confluent-kafka` usa a librdkafka, o cliente em C mantido pela Confluent. O produtor agora tem idempotência ligada (`enable.idempotence`): um reenvio após falha de rede não vira mensagem duplicada no broker.
+- **Lógica separada do transporte:** `streaming/events.py` monta, serializa e enriquece eventos sem saber que Kafka existe; `streaming/transport.py` é o único arquivo que importa `confluent_kafka`. O produtor e o consumidor recebem suas dependências por parâmetro (*injeção de dependência*), então os testes usam um produtor e um consumidor falsos (`tests/fakes.py`), um relógio controlado e uma semente fixa para o sorteio.
+- **Bug corrigido: o consumidor relia o tópico inteiro.** No original, cada execução criava um grupo novo (`ecosort-consumer-<timestamp>`) lendo desde o início, então pegava eventos antigos em vez dos recém-publicados. Agora o grupo é fixo (`KAFKA_CONSUMER_GROUP`) e o broker guarda até onde ele já leu.
+- **Garantia "pelo menos uma vez":** o commit automático foi desligado; o offset só é confirmado depois que o lote foi gravado na Bronze. Se a gravação falhar, nada é confirmado e as mensagens são relidas na próxima execução; duplicatas são removidas na Silver pelo `event_id`. Um teste garante essa ordem: invertendo commit e gravação de propósito, ele falha.
+- **Tópico criado explicitamente** (3 partições) em vez de depender da criação automática, e o nome do arquivo Parquet de cada lote passou a ter microssegundos para dois lotes no mesmo segundo não se sobrescreverem.
+- **Teste de integração no CI:** um job sobe um Redpanda descartável e roda produtor e consumidor de verdade: 10 eventos vão e voltam, o mesmo grupo não relê as mensagens antigas, e só as novas chegam depois.
+- **Ainda simulado:** a classificação continua sendo a classe verdadeira com confiança sorteada. Um teste documenta isso de propósito; ele será trocado na etapa 6, quando entrar o modelo.
 
 ---
 

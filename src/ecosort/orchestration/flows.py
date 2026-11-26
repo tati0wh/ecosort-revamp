@@ -32,7 +32,10 @@ def kafka_simulation_task() -> dict:
         logger.info("Simulação Kafka desabilitada por ECOSORT_STREAM_EVENTS_ON_PIPELINE=0")
         return {"sent": 0, "consumed": 0}
 
-    # Producer primeiro, consumer em seguida usando grupo novo e auto_offset_reset=earliest.
+    # Producer primeiro, consumer em seguida. O consumer usa um grupo fixo e só
+    # confirma o offset depois de gravar na Bronze: cada execução lê apenas o
+    # que ainda não foi gravado (antes, um grupo novo por execução relia o
+    # tópico desde o início).
     sent = produce_events(count=settings.stream_events_on_pipeline, continuous=False, settings=settings)
     time.sleep(2)
     consumed = consume_events(count=settings.stream_events_on_pipeline, continuous=False, settings=settings)
