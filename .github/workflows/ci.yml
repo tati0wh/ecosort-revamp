@@ -1,0 +1,47 @@
+name: CI
+
+# Roda a cada push e em todo pull request.
+on:
+  push:
+  pull_request:
+
+# Permissão mínima: o workflow só precisa ler o código.
+permissions:
+  contents: read
+
+jobs:
+  lint-e-testes:
+    name: Lint (ruff) e testes (pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"  # mesma versão do Dockerfile
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Instalar dependências de desenvolvimento
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Testes de unidade
+        run: pytest
+
+  compose:
+    name: Validar docker-compose
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # O compose lê o .env; no CI usamos o modelo, que não tem segredos.
+      - name: Criar .env a partir do modelo
+        run: cp .env.example .env
+
+      - name: Validar sintaxe e referências
+        run: |
+          docker compose config --quiet
+          docker compose --profile streaming config --quiet

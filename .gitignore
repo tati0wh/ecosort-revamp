@@ -4,3 +4,8 @@ data/
 __pycache__/
 *.pyc
 .metabase/
+
+# Ambiente virtual e caches de ferramentas de desenvolvimento
+.venv/
+.pytest_cache/
+.ruff_cache/

@@ -1,0 +1,5 @@
+# Dependências de desenvolvimento: só o necessário para lint e testes de unidade.
+# Não inclui Spark, Kafka, dbt etc. (requirements.txt), que rodam no Docker.
+pytest==9.2.0
+ruff==0.17.6
+Pillow==10.4.0

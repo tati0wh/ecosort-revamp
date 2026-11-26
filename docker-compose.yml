@@ -53,10 +53,13 @@ services:
       timeout: 5s
       retries: 12
 
+  # Os serviços Python (prefect-server, pipeline, kafka-producer e kafka-consumer)
+  # usam a MESMA imagem. Só o `pipeline` a constrói; os outros reaproveitam.
+  # Antes, cada serviço com `build:` gerava uma cópia própria da imagem
+  # (vários GB cada), o que dobrava o tempo de build e o espaço em disco.
   prefect-server:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ecosort-app:local
+    pull_policy: never
     container_name: ecosort-prefect-server
     command: >
       bash -c "mkdir -p /data/prefect && prefect server start --host 0.0.0.0 --port 4200"
@@ -73,6 +76,8 @@ services:
       retries: 20
 
   pipeline:
+    image: ecosort-app:local
+    pull_policy: build
     build:
       context: .
       dockerfile: Dockerfile
@@ -125,9 +130,8 @@ services:
     restart: unless-stopped
 
   kafka-producer:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ecosort-app:local
+    pull_policy: never
     profiles: ["streaming"]
     depends_on:
       kafka:
@@ -142,9 +146,8 @@ services:
     command: python -m ecosort.ingestion.kafka_producer --continuous
 
   kafka-consumer:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ecosort-app:local
+    pull_policy: never
     profiles: ["streaming"]
     depends_on:
       kafka:

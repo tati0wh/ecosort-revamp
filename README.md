@@ -1,5 +1,7 @@
 # EcoSort — Lakehouse de triagem de resíduos (revamp)
 
+[![CI](https://github.com/tati0wh/ecosort-revamp/actions/workflows/ci.yml/badge.svg)](https://github.com/tati0wh/ecosort-revamp/actions/workflows/ci.yml)
+
 > **Este repositório é um fork** de [leonardoamaral90/uniceub_ecosort_eng216](https://github.com/leonardoamaral90/uniceub_ecosort_eng216), projeto desenvolvido por **Tatiana** e **Leonardo Amaral** na disciplina ENG216 do UniCEUB (2026).
 > O revamp é um trabalho de portfólio de engenharia de dados feito por Tatiana ([@tati0wh](https://github.com/tati0wh)), com autorização do Leonardo.
 > O estado do projeto antes do revamp está preservado na tag `v1.0-original` e todo o histórico de commits foi mantido.
@@ -19,7 +21,7 @@
 | # | Etapa | Status |
 |---|---|---|
 | 0 | Fork, linha de base reproduzível e atribuição | ✅ concluída |
-| 1 | Testes (pytest, ruff) e CI com GitHub Actions | ⏳ |
+| 1 | Testes (pytest, ruff) e CI com GitHub Actions | ✅ concluída |
 | 2 | Redpanda no lugar de Kafka + Zookeeper | ⏳ |
 | 3 | Contrato de dados (`true_class` × `predicted_class`) e idempotência | ⏳ |
 | 4 | Preparação do dataset para ML: deduplicação e split determinístico | ⏳ |
@@ -46,6 +48,22 @@ docker compose up --build
 | Great Expectations Data Docs | http://localhost:8088 |
 | Metabase | http://localhost:3000 |
 
+Na primeira vez, se for usar os serviços de streaming avulsos (`--profile streaming`), construa a imagem antes com `docker compose build pipeline`.
+
+### Testes e lint (sem Docker)
+
+Os testes de unidade rodam direto no Windows, num ambiente virtual com poucas dependências:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements-dev.txt
+ruff check .
+pytest
+```
+
+O mesmo roda no GitHub Actions a cada push (`.github/workflows/ci.yml`), junto com a validação do `docker-compose.yml`.
+
 As instruções do projeto original estão preservadas mais abaixo como registro histórico; onde divergirem, valem as desta seção.
 
 ## Decisões e aprendizados
@@ -62,6 +80,16 @@ As instruções do projeto original estão preservadas mais abaixo como registro
   - reexecutar o pipeline duplica os registros batch (novo `batch_id` e `event_timestamp` a cada execução escapam do `dropDuplicates`);
   - Spark e dbt leem do disco local; o object storage recebe cópias, não é a fonte de leitura;
   - README cita versões do Metabase diferentes das do Dockerfile, e o dashboard não está versionado.
+
+### Etapa 1 — Rede de segurança: testes, lint e CI
+
+- **Por que testes antes de mudar qualquer coisa:** as próximas etapas mexem em regras de negócio (reciclabilidade, contrato de dados). Os testes registram o comportamento atual; se uma mudança quebrar algo sem querer, o CI avisa. Para conferir que os testes pegam erros de verdade, coloquei `battery` como reciclável de propósito: dois testes falharam.
+- **O que é testado (52 testes):** normalização de classes e aliases, regra de reciclabilidade, leitura de variáveis de ambiente, descoberta das pastas do dataset, geração da amostra sintética e a lógica de download do Kaggle. O download é testado com um `subprocess.run` falso (*monkeypatch*): o teste confere o comando que seria chamado sem acessar a internet.
+- **Testes de unidade ficam fora do Docker:** `requirements-dev.txt` tem só pytest, ruff e Pillow. Spark, Kafka e dbt continuam no Docker. Assim o CI roda em segundos e os testes rodam no Windows sem instalar Java.
+- **Isolamento:** todo arquivo criado pelos testes vai para uma pasta temporária (`tmp_path`) e nenhum teste lê credenciais reais do Kaggle da máquina.
+- **Ruff com regras escolhidas** (`pyproject.toml`): erros reais (pyflakes), estilo básico, ordem dos imports e armadilhas comuns (bugbear). A correção automática removeu dois imports sem uso e reorganizou um bloco de imports; nenhuma lógica mudou. Linhas longas e formatação automática (`ruff format`) ficaram para depois, para não gerar um diff gigante agora.
+- **Uma imagem Docker para todos os serviços Python:** antes, `prefect-server`, `pipeline`, `kafka-producer` e `kafka-consumer` tinham `build:` cada um, e o Docker gerava uma cópia da imagem (vários GB) para cada. Na linha de base isso contribuiu para lotar o disco. Agora só o `pipeline` constrói `ecosort-app:local` e os outros reaproveitam (`pull_policy: never`).
+- **Achado:** os valores padrão de `Settings` (`config.py`) são lidos das variáveis de ambiente **no momento do import**, não quando `Settings()` é criado. Mudar uma variável depois do import não tem efeito. Os testes contornam passando os caminhos no construtor; a correção fica para a etapa do contrato de dados.
 
 ---
 

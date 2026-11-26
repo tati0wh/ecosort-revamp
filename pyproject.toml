@@ -1,0 +1,21 @@
+# Configuração das ferramentas de desenvolvimento (ruff e pytest).
+# O projeto não é instalado como pacote: o código fica em src/ e é
+# encontrado pelo pytest via `pythonpath`, como o PYTHONPATH=/app/src do Docker.
+
+[tool.ruff]
+# Mesma versão do Python usada no Dockerfile.
+target-version = "py311"
+line-length = 120
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# E/W: estilo (pycodestyle) | F: erros reais (pyflakes: imports e variáveis sem uso, nomes indefinidos)
+# I: ordem dos imports (isort) | B: armadilhas comuns de Python (flake8-bugbear)
+select = ["E", "W", "F", "I", "B"]
+# Linhas longas ficam para quando adotarmos o `ruff format`; aqui o foco são erros reais.
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-ra"

@@ -3,7 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from delta import configure_spark_with_delta_pip
-from pyspark.sql import DataFrame, SparkSession, functions as F
+from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
 from pyspark.sql.types import BooleanType, StringType
 
 from ecosort.class_map import is_recyclable, normalize_class
