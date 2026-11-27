@@ -16,7 +16,21 @@ from datetime import UTC, datetime
 
 from ecosort.config import Settings, get_settings
 from ecosort.dataset import download_kaggle_dataset
+from ecosort.ml.manifest import paths_in_split
 from ecosort.streaming.events import InventoryItem, build_inventory, encode_event, event_key, simulate_camera_event
+
+
+def camera_image_paths(settings: Settings) -> set[str] | None:
+    """Imagens que as câmeras podem "ver": só as do split de teste.
+
+    O modelo (etapa 6) é treinado com as imagens de treino. Se as câmeras
+    mostrassem essas mesmas imagens, o pipeline mediria o modelo em fotos que
+    ele já conhece, e a qualidade pareceria melhor do que é.
+    """
+    if not settings.split_manifest_path.exists():
+        print(f"[producer] Manifesto {settings.split_manifest_path} não encontrado; câmeras usam todas as imagens.")
+        return None
+    return paths_in_split(settings.split_manifest_path, "test")
 
 
 def produce_events(
@@ -31,7 +45,9 @@ def produce_events(
     flush_timeout: float = 10.0,
 ) -> int:
     settings = settings or get_settings()
-    inventory = inventory or build_inventory(download_kaggle_dataset(settings))
+    if inventory is None:
+        inventory = build_inventory(download_kaggle_dataset(settings), camera_image_paths(settings))
+        print(f"[producer] câmeras com um inventário de {len(inventory)} imagens")
     rng = rng or random.Random()
 
     if producer is None:

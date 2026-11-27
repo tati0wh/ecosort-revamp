@@ -37,6 +37,11 @@ def _env_int(name: str, default: int):
     return field(default_factory=lambda: _int(name, default))
 
 
+# Manifesto versionado no Git (gerado por `python -m ecosort.ml.prepare_dataset`).
+# src/ecosort/config.py -> raiz do projeto (no Docker: /app).
+DEFAULT_SPLIT_MANIFEST = Path(__file__).resolve().parents[2] / "ml" / "split_manifest.csv"
+
+
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path = _env_path("ECOSORT_DATA_DIR", "/data")
@@ -48,6 +53,7 @@ class Settings:
     allow_sample_data: bool = _env_bool("ECOSORT_ALLOW_SAMPLE_DATA", True)
     max_images_per_class: int = _env_int("ECOSORT_MAX_IMAGES_PER_CLASS", 0)
     upload_images_to_minio: bool = _env_bool("ECOSORT_UPLOAD_IMAGES_TO_MINIO", True)
+    split_manifest_path: Path = _env_path("ECOSORT_SPLIT_MANIFEST", str(DEFAULT_SPLIT_MANIFEST))
 
     minio_endpoint: str = _env_str("MINIO_ENDPOINT", "seaweedfs:8333")
     minio_external_endpoint: str = _env_str("MINIO_EXTERNAL_ENDPOINT", "http://localhost:8333")

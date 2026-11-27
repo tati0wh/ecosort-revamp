@@ -101,3 +101,24 @@ def test_download_com_credenciais_chama_o_cli_do_kaggle(settings, no_kaggle_cred
 
     assert chamadas[0][:4] == ["kaggle", "datasets", "download", "-d"]
     assert settings.kaggle_dataset in chamadas[0]
+
+
+def test_amostra_sintetica_e_trocada_pelo_dataset_real_quando_ha_credenciais(settings, no_kaggle_credentials, monkeypatch, make_image):
+    # Antes, a amostra "parecia" o dataset e o download real nunca acontecia.
+    from dataclasses import replace
+
+    dataset.create_sample_dataset(replace(settings, allow_sample_data=True))
+    assert (settings.kaggle_dataset_dir / dataset.SAMPLE_MARKER).exists()
+
+    monkeypatch.setenv("KAGGLE_USERNAME", "usuario")
+    monkeypatch.setenv("KAGGLE_KEY", "chave-falsa")
+
+    def kaggle_falso(cmd, check):
+        make_image(settings.kaggle_dataset_dir / "garbage-dataset" / "paper" / "real.jpg")
+
+    monkeypatch.setattr(dataset.subprocess, "run", kaggle_falso)
+
+    root = dataset.download_kaggle_dataset(settings)
+
+    imagens = sorted(p.name for p in root.rglob("*.jpg"))
+    assert imagens == ["real.jpg"]  # a amostra sintética foi apagada

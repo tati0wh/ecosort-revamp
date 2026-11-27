@@ -109,3 +109,22 @@ def test_to_bronze_record_acrescenta_linhagem_sem_alterar_o_original():
     assert record["record_id"] == event["event_id"]
     assert record["image_id"] == event["image_id"]
     assert record["source_type"] == "streaming"
+
+
+def test_inventario_filtrado_pelo_split(tmp_path, make_image):
+    for nome in ["a.jpg", "b.jpg", "c.jpg"]:
+        make_image(tmp_path / "plastic" / nome)
+
+    inventory = events.build_inventory(tmp_path, allowed_paths={"plastic/b.jpg"})
+
+    assert [i.image_path for i in inventory] == ["plastic/b.jpg"]
+
+
+def test_filtro_que_nao_bate_com_o_dataset_e_ignorado(tmp_path, make_image, capsys):
+    # Caso da amostra sintética: o manifesto é do dataset real.
+    make_image(tmp_path / "plastic" / "a.jpg")
+
+    inventory = events.build_inventory(tmp_path, allowed_paths={"garbage-dataset/plastic/real.jpg"})
+
+    assert [i.image_path for i in inventory] == ["plastic/a.jpg"]
+    assert "usando todas" in capsys.readouterr().out

@@ -77,3 +77,21 @@ def test_mensagens_sem_confirmacao_no_flush_falham(settings):
 
     with pytest.raises(RuntimeError, match="não foram confirmados"):
         _produzir(settings, producer)
+
+
+def test_cameras_usam_so_o_split_de_teste(settings, tmp_path):
+    from dataclasses import replace
+
+    from ecosort.ingestion.kafka_producer import camera_image_paths
+
+    manifesto = tmp_path / "split_manifest.csv"
+    manifesto.write_text(
+        "image_path,image_id,true_class,content_sha256,width,height,status,split,duplicate_of\n"
+        "ds/plastic/1.jpg,i1,plastic,h1,6,6,ok,train,\n"
+        "ds/plastic/2.jpg,i2,plastic,h2,6,6,ok,test,\n"
+        "ds/plastic/3.jpg,i3,plastic,h1,6,6,duplicada,,ds/plastic/1.jpg\n",
+        encoding="utf-8",
+    )
+
+    assert camera_image_paths(replace(settings, split_manifest_path=manifesto)) == {"ds/plastic/2.jpg"}
+    assert camera_image_paths(replace(settings, split_manifest_path=tmp_path / "nao-existe.csv")) is None

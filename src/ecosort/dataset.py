@@ -14,6 +14,9 @@ from ecosort.config import Settings, get_settings
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
+# Arquivo que marca a pasta como amostra sintética (e não o dataset real).
+SAMPLE_MARKER = "_AMOSTRA_SINTETICA.txt"
+
 
 def _has_kaggle_credentials() -> bool:
     kaggle_json = Path.home() / ".kaggle" / "kaggle.json"
@@ -48,6 +51,11 @@ def create_sample_dataset(settings: Settings | None = None, images_per_class: in
     settings = settings or get_settings()
     root = settings.kaggle_dataset_dir
     root.mkdir(parents=True, exist_ok=True)
+    (root / SAMPLE_MARKER).write_text(
+        "Imagens sintéticas geradas sem credenciais do Kaggle. "
+        "Com credenciais, esta pasta é apagada e o dataset real é baixado.\n",
+        encoding="utf-8",
+    )
     random.seed(216)
     for class_name in sorted(EXPECTED_CLASSES):
         class_dir = root / class_name
@@ -67,6 +75,13 @@ def download_kaggle_dataset(settings: Settings | None = None) -> Path:
     settings = settings or get_settings()
     target = settings.kaggle_dataset_dir
     target.mkdir(parents=True, exist_ok=True)
+
+    is_sample = (target / SAMPLE_MARKER).exists()
+    if is_sample and _has_kaggle_credentials():
+        # Antes, a amostra sintética "parecia" o dataset e o download real nunca acontecia.
+        print("[dataset] Amostra sintética encontrada e credenciais disponíveis: trocando pelo dataset real.")
+        shutil.rmtree(target)
+        target.mkdir(parents=True, exist_ok=True)
 
     existing = _count_images(target)
     if existing > 0 and find_class_directories(target):

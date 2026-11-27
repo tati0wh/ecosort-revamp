@@ -28,6 +28,8 @@ RUN pip install --no-cache-dir --upgrade pip \
 
 COPY src /app/src
 COPY dbt /app/dbt
+# Manifesto do dataset (split treino/validação/teste), versionado no Git.
+COPY ml /app/ml
 COPY scripts /app/scripts
 RUN chmod +x /app/scripts/*.sh
 

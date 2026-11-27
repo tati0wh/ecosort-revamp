@@ -32,13 +32,24 @@ class InventoryItem:
     image_path: str  # caminho relativo à raiz do dataset, sempre com "/"
 
 
-def build_inventory(dataset_root: Path) -> list[InventoryItem]:
-    """Lista as imagens disponíveis para a simulação das câmeras."""
+def build_inventory(dataset_root: Path, allowed_paths: set[str] | None = None) -> list[InventoryItem]:
+    """Lista as imagens disponíveis para a simulação das câmeras.
+
+    `allowed_paths` restringe o inventário (por exemplo, às imagens do split
+    de teste). Se nenhum caminho permitido existir no dataset, como acontece
+    com a amostra sintética, o filtro é ignorado com um aviso.
+    """
     inventory: list[InventoryItem] = []
     for class_name, class_dir in sorted(find_class_directories(dataset_root).items()):
         for image_path in sorted(class_dir.rglob("*")):
             if image_path.is_file() and image_path.suffix.lower() in IMAGE_SUFFIXES:
                 inventory.append(InventoryItem(class_name, image_path.relative_to(dataset_root).as_posix()))
+    if allowed_paths is not None:
+        filtered = [item for item in inventory if item.image_path in allowed_paths]
+        if filtered:
+            inventory = filtered
+        else:
+            print("[inventario] Nenhuma imagem do manifesto existe neste dataset (amostra sintética?); usando todas.")
     if not inventory:
         raise RuntimeError("Inventário de imagens vazio; execute a ingestão batch ou configure o dataset.")
     return inventory

@@ -1,0 +1,104 @@
+{
+  "total_arquivos": 12259,
+  "por_status": {
+    "ok": 12259
+  },
+  "por_split": {
+    "train": 8524,
+    "val": 1871,
+    "test": 1864
+  },
+  "por_classe": {
+    "battery": {
+      "total": 756,
+      "train": 502,
+      "val": 121,
+      "test": 133,
+      "train_pct": 66.4,
+      "val_pct": 16.0,
+      "test_pct": 17.6
+    },
+    "biological": {
+      "total": 699,
+      "train": 485,
+      "val": 117,
+      "test": 97,
+      "train_pct": 69.4,
+      "val_pct": 16.7,
+      "test_pct": 13.9
+    },
+    "cardboard": {
+      "total": 1411,
+      "train": 994,
+      "val": 216,
+      "test": 201,
+      "train_pct": 70.4,
+      "val_pct": 15.3,
+      "test_pct": 14.2
+    },
+    "clothes": {
+      "total": 1892,
+      "train": 1308,
+      "val": 292,
+      "test": 292,
+      "train_pct": 69.1,
+      "val_pct": 15.4,
+      "test_pct": 15.4
+    },
+    "glass": {
+      "total": 1736,
+      "train": 1212,
+      "val": 261,
+      "test": 263,
+      "train_pct": 69.8,
+      "val_pct": 15.0,
+      "test_pct": 15.1
+    },
+    "metal": {
+      "total": 930,
+      "train": 661,
+      "val": 137,
+      "test": 132,
+      "train_pct": 71.1,
+      "val_pct": 14.7,
+      "test_pct": 14.2
+    },
+    "paper": {
+      "total": 1336,
+      "train": 924,
+      "val": 206,
+      "test": 206,
+      "train_pct": 69.2,
+      "val_pct": 15.4,
+      "test_pct": 15.4
+    },
+    "plastic": {
+      "total": 1597,
+      "train": 1106,
+      "val": 242,
+      "test": 249,
+      "train_pct": 69.3,
+      "val_pct": 15.2,
+      "test_pct": 15.6
+    },
+    "shoes": {
+      "total": 1449,
+      "train": 1020,
+      "val": 201,
+      "test": 228,
+      "train_pct": 70.4,
+      "val_pct": 13.9,
+      "test_pct": 15.7
+    },
+    "trash": {
+      "total": 453,
+      "train": 312,
+      "val": 78,
+      "test": 63,
+      "train_pct": 68.9,
+      "val_pct": 17.2,
+      "test_pct": 13.9
+    }
+  },
+  "grupos_com_rotulo_conflitante": 0
+}

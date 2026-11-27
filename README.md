@@ -24,7 +24,7 @@
 | 1 | Testes (pytest, ruff) e CI com GitHub Actions | ✅ concluída |
 | 2 | Redpanda no lugar de Kafka + Zookeeper | ✅ concluída |
 | 3 | Contrato de dados (`true_class` × `predicted_class`) e idempotência | ✅ concluída |
-| 4 | Preparação do dataset para ML: deduplicação e split determinístico | ⏳ |
+| 4 | Preparação do dataset para ML: deduplicação e split determinístico | ✅ concluída |
 | 5 | Treino do modelo (Kaggle Notebooks) e exportação para ONNX | ⏳ |
 | 6 | Modelo dentro do pipeline (batch e streaming) | ⏳ |
 | 7 | Qualidade do modelo como qualidade de dados + revisão humana | ⏳ |
@@ -125,6 +125,19 @@ As instruções do projeto original estão preservadas mais abaixo como registro
 - **Spark sem UDF em Python.** A normalização das classes virou funções nativas do Spark (`lower`, `regexp_replace`, `create_map`). Uma UDF em Python manda cada linha da JVM para um processo Python e de volta; além de lento, exigia que os workers enxergassem o pacote `ecosort`.
 - **Transformação separada da leitura e da gravação.** `to_silver`, `deduplicate` e `build_silver_frame` recebem e devolvem DataFrames, então são testadas com um Spark local, sem Delta nem object storage. Um job novo no CI roda esses testes e um de ponta a ponta: Bronze → Silver → Great Expectations → `dbt build` → Gold.
 - **`config.py` corrigido:** cada campo de `Settings` agora lê o ambiente quando o objeto é criado (`default_factory`), e não no import do módulo.
+
+### Etapa 4 — Preparação do dataset para o modelo
+
+- **Vazamento de dados é um problema de engenharia.** Um modelo avaliado com imagens que viu no treino parece melhor do que é. A causa mais comum são duplicatas: a mesma foto cai no treino e no teste. Por isso, antes de treinar, cada imagem passa por um manifesto (`ml/split_manifest.csv`) com o hash SHA-256 do conteúdo, o tamanho e uma decisão:
+  - `ok`: entra no treino, na validação ou no teste;
+  - `duplicada`: cópia exata de outra imagem da mesma classe; fica só uma (a de menor caminho, regra fixa);
+  - `rotulo_conflitante`: o mesmo conteúdo aparece em classes diferentes; todas as cópias saem, porque não dá para saber qual rótulo está certo;
+  - `ilegivel`: o arquivo não abre como imagem.
+- **Split pelo hash do conteúdo** (70/15/15): os 8 primeiros dígitos do SHA-256 viram um número de 0 a 99, e a faixa decide o split. Isso dá três garantias: (1) rodar de novo gera a mesma divisão; (2) imagens novas no dataset não mudam o split das antigas; (3) cópias idênticas têm o mesmo hash e nunca ficam em splits diferentes. O preço é que as proporções por classe são aproximadas; o relatório (`ml/split_report.json`) mostra os percentuais de cada classe para conferir.
+- **O split é versionado no Git.** O treino (etapa 5) e o pipeline usam o mesmo arquivo, e qualquer mudança na divisão aparece num diff.
+- **As câmeras só mostram imagens de teste.** O produtor de streaming filtra o inventário pelo manifesto. Quando o modelo entrar no pipeline (etapa 6), ele vai classificar fotos que nunca viu, como aconteceria numa esteira de verdade.
+- **Bug corrigido: a amostra sintética impedia o download real.** Sem credenciais, o pipeline gera 50 imagens de amostra; depois, mesmo com credenciais, ele achava "dataset já encontrado" e nunca baixava o real. Agora a amostra é marcada com um arquivo (`_AMOSTRA_SINTETICA.txt`) e é trocada pelo dataset real quando há credenciais.
+- **Limite conhecido:** só duplicatas **exatas** (mesmos bytes) são detectadas. A mesma foto redimensionada ou recomprimida tem outro hash; detectar isso exigiria um hash perceptual, que fica como melhoria futura.
 
 ---
 
