@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -19,34 +19,52 @@ def _int(name: str, default: int) -> int:
     return int(raw)
 
 
+# Cada campo lê o ambiente quando Settings() é criado, e não quando o módulo é
+# importado. Antes, `campo: tipo = os.getenv(...)` congelava o valor no import.
+def _env_str(name: str, default: str):
+    return field(default_factory=lambda: os.getenv(name, default))
+
+
+def _env_path(name: str, default: str):
+    return field(default_factory=lambda: Path(os.getenv(name, default)))
+
+
+def _env_bool(name: str, default: bool):
+    return field(default_factory=lambda: _bool(name, default))
+
+
+def _env_int(name: str, default: int):
+    return field(default_factory=lambda: _int(name, default))
+
+
 @dataclass(frozen=True)
 class Settings:
-    data_dir: Path = Path(os.getenv("ECOSORT_DATA_DIR", "/data"))
-    lakehouse_dir: Path = Path(os.getenv("ECOSORT_LAKEHOUSE_DIR", "/data/lakehouse"))
-    duckdb_path: Path = Path(os.getenv("ECOSORT_DUCKDB_PATH", "/data/duckdb/ecosort.duckdb"))
+    data_dir: Path = _env_path("ECOSORT_DATA_DIR", "/data")
+    lakehouse_dir: Path = _env_path("ECOSORT_LAKEHOUSE_DIR", "/data/lakehouse")
+    duckdb_path: Path = _env_path("ECOSORT_DUCKDB_PATH", "/data/duckdb/ecosort.duckdb")
 
-    kaggle_dataset: str = os.getenv("KAGGLE_DATASET", "sumn2u/garbage-classification-v2")
-    kaggle_dataset_dir: Path = Path(os.getenv("KAGGLE_DATASET_DIR", "/data/raw/garbage-classification-v2"))
-    allow_sample_data: bool = _bool("ECOSORT_ALLOW_SAMPLE_DATA", True)
-    max_images_per_class: int = _int("ECOSORT_MAX_IMAGES_PER_CLASS", 0)
-    upload_images_to_minio: bool = _bool("ECOSORT_UPLOAD_IMAGES_TO_MINIO", True)
+    kaggle_dataset: str = _env_str("KAGGLE_DATASET", "sumn2u/garbage-classification-v2")
+    kaggle_dataset_dir: Path = _env_path("KAGGLE_DATASET_DIR", "/data/raw/garbage-classification-v2")
+    allow_sample_data: bool = _env_bool("ECOSORT_ALLOW_SAMPLE_DATA", True)
+    max_images_per_class: int = _env_int("ECOSORT_MAX_IMAGES_PER_CLASS", 0)
+    upload_images_to_minio: bool = _env_bool("ECOSORT_UPLOAD_IMAGES_TO_MINIO", True)
 
-    minio_endpoint: str = os.getenv("MINIO_ENDPOINT", "minio:9000")
-    minio_external_endpoint: str = os.getenv("MINIO_EXTERNAL_ENDPOINT", "http://localhost:9000")
-    minio_access_key: str = os.getenv("MINIO_ACCESS_KEY", "ecosort")
-    minio_secret_key: str = os.getenv("MINIO_SECRET_KEY", "ecosort123")
-    minio_bucket_bronze: str = os.getenv("MINIO_BUCKET_BRONZE", "bronze")
-    minio_bucket_silver: str = os.getenv("MINIO_BUCKET_SILVER", "silver")
-    minio_bucket_gold: str = os.getenv("MINIO_BUCKET_GOLD", "gold")
+    minio_endpoint: str = _env_str("MINIO_ENDPOINT", "seaweedfs:8333")
+    minio_external_endpoint: str = _env_str("MINIO_EXTERNAL_ENDPOINT", "http://localhost:8333")
+    minio_access_key: str = _env_str("MINIO_ACCESS_KEY", "ecosort")
+    minio_secret_key: str = _env_str("MINIO_SECRET_KEY", "ecosort123")
+    minio_bucket_bronze: str = _env_str("MINIO_BUCKET_BRONZE", "bronze")
+    minio_bucket_silver: str = _env_str("MINIO_BUCKET_SILVER", "silver")
+    minio_bucket_gold: str = _env_str("MINIO_BUCKET_GOLD", "gold")
 
-    kafka_bootstrap_servers: str = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "redpanda:9092")
-    kafka_topic: str = os.getenv("KAFKA_TOPIC", "residuos-eventos")
-    kafka_consumer_group: str = os.getenv("KAFKA_CONSUMER_GROUP", "ecosort-bronze-writer")
-    stream_events_on_pipeline: int = _int("ECOSORT_STREAM_EVENTS_ON_PIPELINE", 25)
-    stream_seconds: int = _int("ECOSORT_STREAM_SECONDS", 20)
+    kafka_bootstrap_servers: str = _env_str("KAFKA_BOOTSTRAP_SERVERS", "redpanda:9092")
+    kafka_topic: str = _env_str("KAFKA_TOPIC", "residuos-eventos")
+    kafka_consumer_group: str = _env_str("KAFKA_CONSUMER_GROUP", "ecosort-bronze-writer")
+    stream_events_on_pipeline: int = _env_int("ECOSORT_STREAM_EVENTS_ON_PIPELINE", 25)
+    stream_seconds: int = _env_int("ECOSORT_STREAM_SECONDS", 20)
 
-    spark_master: str = os.getenv("SPARK_MASTER", "local[*]")
-    spark_driver_memory: str = os.getenv("SPARK_DRIVER_MEMORY", "2g")
+    spark_master: str = _env_str("SPARK_MASTER", "local[*]")
+    spark_driver_memory: str = _env_str("SPARK_DRIVER_MEMORY", "2g")
 
     @property
     def bronze_dir(self) -> Path:

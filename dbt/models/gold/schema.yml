@@ -2,34 +2,57 @@ version: 2
 
 models:
   - name: _silver_source
-    description: "View técnica com a camada Silver exportada em Parquet."
+    description: "View técnica com a Silver exportada em Parquet pelo Spark."
+    columns:
+      - name: record_id
+        tests: [unique, not_null]
+      - name: true_class
+        tests:
+          - not_null
+          - relationships:
+              to: ref('classes_residuos')
+              field: classe
+      - name: predicted_class
+        tests:
+          - relationships:
+              to: ref('classes_residuos')
+              field: classe
+      - name: source_type
+        tests:
+          - accepted_values:
+              values: [batch, streaming]
+
+  - name: int_residuos_classificados
+    description: "Silver + regras de negócio da seed (reciclável, destino, nomes)."
     columns:
       - name: class_label
-        tests:
-          - not_null
+        description: "Nome de exibição da classe real. Nulo indicaria classe fora da seed."
+        tests: [not_null]
       - name: recyclable
+        tests: [not_null]
+      - name: model_version
+        description: "Obrigatória quando há previsão."
         tests:
-          - not_null
+          - not_null:
+              config:
+                where: "predicted_class is not null"
 
   - name: fct_residuos_por_classe
-    description: "Total de resíduos por classe e reciclabilidade."
+    description: "Total de resíduos por classe real, reciclabilidade e destino."
     columns:
       - name: class_label
-        tests:
-          - not_null
+        tests: [not_null]
       - name: total_itens
-        tests:
-          - not_null
+        tests: [not_null]
 
   - name: fct_taxa_reciclabilidade
-    description: "Taxa geral de reciclabilidade."
+    description: "Taxa geral de reciclabilidade (pela classe real)."
     columns:
       - name: taxa_reciclabilidade_pct
-        tests:
-          - not_null
+        tests: [not_null]
 
   - name: fct_volume_por_turno
     description: "Volume de resíduos por turno simulado."
 
   - name: fct_serie_temporal
-    description: "Série temporal de eventos/processamentos por hora."
+    description: "Série temporal de eventos por hora."

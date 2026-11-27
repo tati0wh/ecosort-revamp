@@ -8,6 +8,30 @@ import pandas as pd
 
 from ecosort.class_map import EXPECTED_CLASSES
 from ecosort.config import Settings, get_settings
+from ecosort.contract import SILVER_COLUMNS, SOURCE_TYPES
+
+
+def run_expectations(df: pd.DataFrame) -> list:
+    """Expectativas do contrato da Silver (ver ecosort.contract).
+
+    No Great Expectations, valores nulos são ignorados pelas expectativas de
+    conjunto e de intervalo. Isso é o que queremos para a previsão: no batch
+    ainda não há classificação, então `predicted_class` e `confidence` podem
+    ser nulos; quando existem, precisam ser válidos.
+    """
+    ge_df = ge.from_pandas(df)
+    classes = sorted(EXPECTED_CLASSES)
+    return [
+        ge_df.expect_table_columns_to_match_set(sorted(SILVER_COLUMNS)),
+        ge_df.expect_column_values_to_not_be_null("record_id"),
+        ge_df.expect_column_values_to_be_unique("record_id"),
+        ge_df.expect_column_values_to_not_be_null("image_id"),
+        ge_df.expect_column_values_to_not_be_null("true_class"),
+        ge_df.expect_column_values_to_be_in_set("true_class", classes),
+        ge_df.expect_column_values_to_be_in_set("predicted_class", classes),
+        ge_df.expect_column_values_to_be_between("confidence", min_value=0.0, max_value=1.0),
+        ge_df.expect_column_values_to_be_in_set("source_type", list(SOURCE_TYPES)),
+    ]
 
 
 def validate_silver_candidate(settings: Settings | None = None) -> dict:
@@ -20,15 +44,7 @@ def validate_silver_candidate(settings: Settings | None = None) -> dict:
     if df.empty:
         raise RuntimeError("Silver candidate está vazia.")
 
-    ge_df = ge.from_pandas(df)
-    results = []
-    results.append(ge_df.expect_column_values_to_not_be_null("image_id"))
-    results.append(ge_df.expect_column_values_to_not_be_null("class_label"))
-    results.append(ge_df.expect_column_values_to_not_be_null("recyclable"))
-    results.append(ge_df.expect_column_values_to_be_in_set("class_label_normalized", sorted(EXPECTED_CLASSES)))
-    results.append(ge_df.expect_column_values_to_be_of_type("recyclable", "bool"))
-    results.append(ge_df.expect_column_values_to_be_between("confidence", min_value=0.0, max_value=1.0))
-
+    results = run_expectations(df)
     success = all(bool(r.success) for r in results)
     validation_payload = {
         "success": success,

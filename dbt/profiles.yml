@@ -3,5 +3,5 @@ ecosort:
   outputs:
     dev:
       type: duckdb
-      path: "/data/duckdb/ecosort.duckdb"
+      path: "{{ env_var('ECOSORT_DUCKDB_PATH', '/data/duckdb/ecosort.duckdb') }}"
       threads: 2

@@ -1,19 +1,57 @@
+"""Bronze -> Silver com PySpark.
+
+A transformação (`to_silver`, `deduplicate`, `build_silver_frame`) recebe e
+devolve DataFrames, sem ler nem gravar arquivos: assim ela é testada com um
+Spark local, sem Delta Lake nem object storage. As funções `build_silver_candidate`
+e `promote_candidate_to_silver` cuidam da leitura e da gravação.
+"""
+
 from __future__ import annotations
 
+import shutil
+from itertools import chain
 from pathlib import Path
 
-from delta import configure_spark_with_delta_pip
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import Column, DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
-from pyspark.sql.types import BooleanType, StringType
 
-from ecosort.class_map import is_recyclable, normalize_class
+from ecosort.class_map import ALIASES
 from ecosort.config import Settings, get_settings
-from ecosort.storage import ensure_buckets, upload_directory
+from ecosort.contract import SILVER_COLUMNS
+
+# Tipo de cada coluna do contrato da Silver (ecosort.contract.SILVER_COLUMNS).
+SILVER_TYPES: dict[str, str] = {
+    "record_id": "string",
+    "image_id": "string",
+    "event_id": "string",
+    "source_type": "string",
+    "true_class": "string",
+    "predicted_class": "string",
+    "confidence": "double",
+    "model_version": "string",
+    "is_correct": "boolean",
+    "camera_id": "string",
+    "route_id": "string",
+    "turno_simulado": "string",
+    "image_path": "string",
+    "bronze_image_path": "string",
+    "file_size_kb": "double",
+    "event_timestamp": "timestamp",
+    "ingestion_timestamp": "timestamp",
+    "batch_id": "string",
+    "processed_at": "timestamp",
+}
+assert list(SILVER_TYPES) == list(SILVER_COLUMNS), "tipos e contrato fora de sincronia"
+
+# Colunas que podem vir da Bronze (batch e/ou streaming). As que faltarem
+# numa das origens entram como nulas, com o tipo certo.
+_BRONZE_COLUMNS = [c for c in SILVER_COLUMNS if c not in {"is_correct", "processed_at"}] + ["timestamp"]
 
 
 def create_spark(settings: Settings | None = None, app_name: str = "EcoSort") -> SparkSession:
     settings = settings or get_settings()
+    from delta import configure_spark_with_delta_pip  # só a gravação na Silver usa Delta
+
     builder = (
         SparkSession.builder.appName(app_name)
         .master(settings.spark_master)
@@ -32,66 +70,67 @@ def _read_if_exists(spark: SparkSession, path: Path) -> DataFrame | None:
     return None
 
 
-def _normalize_df(df: DataFrame, source_type: str) -> DataFrame:
-    normalize_udf = F.udf(normalize_class, StringType())
-    recyclable_udf = F.udf(is_recyclable, BooleanType())
+def normalized_class(col_name: str) -> Column:
+    """Mesma regra de `class_map.normalize_class`, com funções nativas do Spark.
 
-    # Garante colunas esperadas mesmo que venham apenas do batch ou do streaming.
-    required_cols = {
-        "image_id": None,
-        "event_id": None,
-        "camera_id": None,
-        "class_label": None,
-        "predicted_class": None,
-        "class_label_normalized": None,
-        "recyclable": None,
-        "file_name": None,
-        "source_relative_path": None,
-        "image_path": None,
-        "bronze_image_path": None,
-        "file_size_kb": None,
-        "ingestion_timestamp": None,
-        "event_timestamp": None,
-        "timestamp": None,
-        "batch_id": None,
-        "route_id": None,
-        "turno_simulado": None,
-        "confidence": None,
-        "source_type": source_type,
-    }
+    Uma UDF em Python mandaria cada linha da JVM para um processo Python e de
+    volta (lento, e os workers precisariam enxergar o pacote `ecosort`).
+    Funções nativas rodam dentro da JVM. Nulo continua nulo.
+    """
+    text = F.regexp_replace(F.regexp_replace(F.lower(F.trim(F.col(col_name))), " ", "_"), "-", "_")
+    aliases = F.create_map([F.lit(x) for x in chain.from_iterable(ALIASES.items())])
+    return F.coalesce(aliases[text], text)
 
-    for col_name, default_value in required_cols.items():
+
+def to_silver(df: DataFrame, source_type: str) -> DataFrame:
+    """Leva um DataFrame da Bronze para o contrato da Silver."""
+    for col_name in _BRONZE_COLUMNS:
         if col_name not in df.columns:
-            df = df.withColumn(col_name, F.lit(default_value))
+            df = df.withColumn(col_name, F.lit(None).cast("string"))
 
-    df = df.withColumn("source_type", F.coalesce(F.col("source_type"), F.lit(source_type)))
-    df = df.withColumn("class_label", F.coalesce(F.col("class_label"), F.col("predicted_class")))
-    df = df.withColumn("class_label_normalized", normalize_udf(F.col("class_label")))
-    df = df.withColumn("recyclable", recyclable_udf(F.col("class_label_normalized")))
-    df = df.withColumn("confidence", F.coalesce(F.col("confidence").cast("double"), F.lit(1.0)))
-    df = df.withColumn("event_timestamp", F.coalesce(F.col("event_timestamp"), F.col("timestamp"), F.col("ingestion_timestamp")))
-    df = df.withColumn("processed_at", F.current_timestamp())
-    return df.select(
-        "image_id",
-        "event_id",
-        "camera_id",
-        "source_type",
-        "class_label",
-        "class_label_normalized",
-        "recyclable",
-        "file_name",
-        "source_relative_path",
-        "image_path",
-        "bronze_image_path",
-        "file_size_kb",
-        "ingestion_timestamp",
-        "event_timestamp",
-        "batch_id",
-        "route_id",
-        "turno_simulado",
-        "confidence",
-        "processed_at",
+    df = (
+        df.withColumn("source_type", F.coalesce(F.col("source_type"), F.lit(source_type)))
+        .withColumn("true_class", normalized_class("true_class"))
+        .withColumn("predicted_class", normalized_class("predicted_class"))
+        .withColumn("confidence", F.col("confidence").cast("double"))
+        .withColumn("record_id", F.coalesce(F.col("record_id"), F.col("event_id"), F.col("image_id")))
+        .withColumn(
+            "event_timestamp",
+            F.coalesce(F.col("event_timestamp"), F.col("timestamp"), F.col("ingestion_timestamp")).cast("timestamp"),
+        )
+        .withColumn("ingestion_timestamp", F.col("ingestion_timestamp").cast("timestamp"))
+        .withColumn(
+            "is_correct",
+            F.when(F.col("predicted_class").isNotNull(), F.col("predicted_class") == F.col("true_class")),
+        )
+        .withColumn("processed_at", F.current_timestamp())
     )
+    return df.select([F.col(c).cast(t).alias(c) for c, t in SILVER_TYPES.items()])
+
+
+def deduplicate(df: DataFrame) -> DataFrame:
+    """Mantém uma linha por record_id: a da ingestão mais recente.
+
+    No batch, record_id é o image_id, então reprocessar o mesmo dataset não
+    multiplica as linhas. No streaming, é o event_id, então um evento relido
+    (garantia "pelo menos uma vez" do consumidor) aparece uma vez só.
+    """
+    newest_first = Window.partitionBy("record_id").orderBy(F.col("ingestion_timestamp").desc(), F.col("batch_id").desc())
+    return df.withColumn("_rn", F.row_number().over(newest_first)).filter(F.col("_rn") == 1).drop("_rn")
+
+
+def build_silver_frame(batch_df: DataFrame | None, stream_df: DataFrame | None) -> DataFrame:
+    frames = []
+    if batch_df is not None:
+        frames.append(to_silver(batch_df, "batch"))
+    if stream_df is not None:
+        frames.append(to_silver(stream_df, "streaming"))
+    if not frames:
+        raise RuntimeError("Nenhum Parquet Bronze encontrado para processamento.")
+    result = frames[0]
+    for frame in frames[1:]:
+        result = result.unionByName(frame)
+    return deduplicate(result)
 
 
 def build_silver_candidate(settings: Settings | None = None) -> dict:
@@ -100,28 +139,14 @@ def build_silver_candidate(settings: Settings | None = None) -> dict:
     try:
         batch_df = _read_if_exists(spark, settings.bronze_dir / "batch_metadata")
         stream_df = _read_if_exists(spark, settings.bronze_dir / "stream_events")
-
-        dataframes = []
-        if batch_df is not None:
-            dataframes.append(_normalize_df(batch_df, "batch"))
-        if stream_df is not None:
-            dataframes.append(_normalize_df(stream_df, "streaming"))
-        if not dataframes:
-            raise RuntimeError("Nenhum Parquet Bronze encontrado para processamento.")
-
-        result = dataframes[0]
-        for df in dataframes[1:]:
-            result = result.unionByName(df, allowMissingColumns=True)
-
-        result = result.dropDuplicates(["image_id", "event_id", "class_label", "event_timestamp"])
+        result = build_silver_frame(batch_df, stream_df)
 
         candidate_dir = settings.silver_dir / "_candidate" / "residuos"
         if candidate_dir.exists():
-            import shutil
             shutil.rmtree(candidate_dir)
-        result.write.mode("overwrite").partitionBy("class_label_normalized").parquet(str(candidate_dir))
+        result.write.mode("overwrite").partitionBy("true_class").parquet(str(candidate_dir))
 
-        count = result.count()
+        count = spark.read.parquet(str(candidate_dir)).count()
         print(f"[spark] Silver candidate gerada com {count} registros em {candidate_dir}")
         return {"candidate_dir": str(candidate_dir), "records": count}
     finally:
@@ -129,6 +154,8 @@ def build_silver_candidate(settings: Settings | None = None) -> dict:
 
 
 def promote_candidate_to_silver(settings: Settings | None = None) -> dict:
+    from ecosort.storage import ensure_buckets, upload_directory
+
     settings = settings or get_settings()
     ensure_buckets(settings)
     spark = create_spark(settings, "EcoSort Promote Silver")
@@ -141,13 +168,12 @@ def promote_candidate_to_silver(settings: Settings | None = None) -> dict:
         delta_dir = settings.silver_dir / "delta" / "residuos"
         parquet_dir = settings.silver_dir / "parquet" / "residuos"
 
-        import shutil
         for path in [delta_dir, parquet_dir]:
             if path.exists():
                 shutil.rmtree(path)
 
-        df.write.format("delta").mode("overwrite").partitionBy("class_label_normalized").save(str(delta_dir))
-        df.write.mode("overwrite").partitionBy("class_label_normalized").parquet(str(parquet_dir))
+        df.write.format("delta").mode("overwrite").partitionBy("true_class").save(str(delta_dir))
+        df.write.mode("overwrite").partitionBy("true_class").parquet(str(parquet_dir))
 
         upload_directory(settings.minio_bucket_silver, "delta/residuos", delta_dir, settings)
         upload_directory(settings.minio_bucket_silver, "parquet/residuos", parquet_dir, settings)

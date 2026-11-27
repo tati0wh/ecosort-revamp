@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from ecosort.contract import SIMULATED_MODEL_VERSION, image_id_from_path
 from ecosort.streaming import events
 from ecosort.streaming.events import InventoryItem
 
@@ -36,14 +37,13 @@ def test_evento_tem_o_contrato_esperado():
     event = events.simulate_camera_event(ITEM, random.Random(42), AGORA)
 
     assert set(event) == {
-        "event_id", "camera_id", "timestamp", "image_path", "predicted_class", "class_label",
-        "class_label_normalized", "recyclable", "confidence", "route_id", "turno_simulado", "source_type",
+        "event_id", "camera_id", "timestamp", "image_path", "image_id", "true_class", "predicted_class",
+        "confidence", "model_version", "route_id", "turno_simulado", "source_type",
     }
     assert event["timestamp"] == "2026-11-26T12:00:00+00:00"
     assert event["image_path"] == ITEM.image_path
-    assert event["class_label"] == "Plastic"
-    assert event["class_label_normalized"] == "plastic"
-    assert event["recyclable"] is True
+    assert event["true_class"] == "plastic"
+    assert event["image_id"] == image_id_from_path(ITEM.image_path)
     assert event["camera_id"] in events.CAMERAS
     assert event["turno_simulado"] in events.TURNOS
     assert event["route_id"] in {f"ROTA-{n:02d}" for n in range(1, events.N_ROTAS + 1)}
@@ -56,7 +56,8 @@ def test_classificacao_ainda_e_simulada():
     confiancas = []
     for seed in range(200):
         event = events.simulate_camera_event(ITEM, random.Random(seed), AGORA)
-        assert event["predicted_class"] == event["class_label"]
+        assert event["predicted_class"] == event["true_class"]
+        assert event["model_version"] == SIMULATED_MODEL_VERSION
         confiancas.append(event["confidence"])
     assert 0.72 <= min(confiancas) and max(confiancas) <= 0.99
 
@@ -70,9 +71,16 @@ def test_mesma_semente_gera_o_mesmo_evento():
     assert a["event_id"] != c["event_id"]
 
 
-def test_bateria_nao_e_reciclavel():
-    event = events.simulate_camera_event(InventoryItem("battery", "x/b.jpg"), random.Random(1), AGORA)
-    assert event["recyclable"] is False
+def test_aliases_viram_a_classe_normalizada():
+    event = events.simulate_camera_event(InventoryItem("batteries", "x/b.jpg"), random.Random(1), AGORA)
+    assert event["true_class"] == "battery"
+
+
+def test_mesma_imagem_tem_o_mesmo_image_id_em_eventos_diferentes():
+    a = events.simulate_camera_event(ITEM, random.Random(1), AGORA)
+    b = events.simulate_camera_event(ITEM, random.Random(2), AGORA)
+    assert a["event_id"] != b["event_id"]
+    assert a["image_id"] == b["image_id"]
 
 
 def test_serializacao_ida_e_volta_preserva_acentos():
@@ -98,5 +106,6 @@ def test_to_bronze_record_acrescenta_linhagem_sem_alterar_o_original():
     assert record["kafka_offset"] == 41
     assert record["ingestion_timestamp"] == AGORA.isoformat()
     assert record["event_timestamp"] == event["timestamp"]
-    assert record["image_id"] == event["event_id"]
+    assert record["record_id"] == event["event_id"]
+    assert record["image_id"] == event["image_id"]
     assert record["source_type"] == "streaming"

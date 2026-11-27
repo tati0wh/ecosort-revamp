@@ -1,0 +1,160 @@
+"""Bronze -> Silver com Spark de verdade (src/ecosort/processing/spark_jobs.py).
+
+Testes "pesados": precisam de PySpark, pandas e Java. Rodam no CI (job
+"Spark, Great Expectations e dbt") e dentro do Docker. No Windows, sem
+PySpark instalado, são pulados.
+"""
+
+from __future__ import annotations
+
+import os
+import random
+import sys
+from datetime import UTC, datetime
+
+import pytest
+
+pytest.importorskip("pyspark")
+pytest.importorskip("pandas")
+
+import pandas as pd  # noqa: E402
+from pyspark.sql import SparkSession  # noqa: E402
+
+from ecosort import dataset  # noqa: E402
+from ecosort.contract import SILVER_COLUMNS, SIMULATED_MODEL_VERSION  # noqa: E402
+from ecosort.ingestion import batch_ingestion as bi  # noqa: E402
+from ecosort.processing.spark_jobs import SILVER_TYPES, build_silver_frame, deduplicate, to_silver  # noqa: E402
+from ecosort.streaming.events import InventoryItem, simulate_camera_event, to_bronze_record  # noqa: E402
+
+pytestmark = pytest.mark.pesado
+
+T1 = datetime(2026, 11, 26, 10, 0, tzinfo=UTC)
+T2 = datetime(2026, 11, 27, 10, 0, tzinfo=UTC)
+
+
+@pytest.fixture(scope="module")
+def spark():
+    # Os workers do Spark precisam usar o mesmo Python do teste.
+    os.environ["PYSPARK_PYTHON"] = sys.executable
+    session = (
+        SparkSession.builder.master("local[1]")
+        .appName("ecosort-testes")
+        .config("spark.ui.enabled", "false")
+        .config("spark.sql.shuffle.partitions", "1")
+        .config("spark.sql.session.timeZone", "UTC")
+        .getOrCreate()
+    )
+    yield session
+    session.stop()
+
+
+@pytest.fixture
+def sem_storage(monkeypatch):
+    """Troca o envio ao object storage por funções que não fazem nada."""
+    from ecosort import storage
+
+    enviados = []
+    monkeypatch.setattr(storage, "ensure_buckets", lambda settings=None: None)
+    monkeypatch.setattr(storage, "upload_file", lambda bucket, key, path, settings=None: enviados.append(key))
+    return enviados
+
+
+def _eventos(n: int, seed: int = 0) -> list[dict]:
+    rng = random.Random(seed)
+    item = InventoryItem("plastic", "garbage-dataset/plastic/p1.jpg")
+    return [
+        to_bronze_record(simulate_camera_event(item, rng, T1), topic="residuos-eventos", partition=0, offset=i, ingested_at=T1)
+        for i in range(n)
+    ]
+
+
+def _batch_df(spark, settings, tmp_path, make_image):
+    make_image(tmp_path / "ds" / "garbage-dataset" / "Plastic" / "p1.jpg")
+    make_image(tmp_path / "ds" / "garbage-dataset" / "glass" / "g1.jpg")
+    planned = bi.plan_batch(tmp_path / "ds", settings, "batch_1", T1)
+    path = tmp_path / "bronze_batch.parquet"
+    bi.write_metadata([p.record for p in planned], path)
+    return spark.read.parquet(str(path))
+
+
+def test_batch_segue_o_contrato(spark, settings, tmp_path, make_image):
+    silver = to_silver(_batch_df(spark, settings, tmp_path, make_image), "batch")
+
+    assert silver.columns == list(SILVER_COLUMNS)
+    assert dict(silver.dtypes) == SILVER_TYPES
+    rows = {r["true_class"]: r for r in silver.collect()}
+    assert set(rows) == {"plastic", "glass"}  # "Plastic" foi normalizado
+    plastic = rows["plastic"]
+    assert plastic["record_id"] == plastic["image_id"]
+    assert plastic["predicted_class"] is None
+    assert plastic["confidence"] is None
+    assert plastic["is_correct"] is None
+    # Comparação em texto, no fuso da sessão Spark (UTC): o collect() converteria
+    # para o fuso local da máquina.
+    ts = silver.selectExpr("cast(event_timestamp as string) as ts").first()["ts"]
+    assert ts == "2026-11-26 10:00:00"
+
+
+def test_streaming_segue_o_contrato(spark):
+    df = spark.createDataFrame(pd.DataFrame(_eventos(3)))
+
+    silver = to_silver(df, "streaming")
+
+    assert silver.columns == list(SILVER_COLUMNS)
+    row = silver.collect()[0]
+    assert row["record_id"] == row["event_id"]
+    assert row["true_class"] == row["predicted_class"] == "plastic"
+    assert row["model_version"] == SIMULATED_MODEL_VERSION
+    assert row["is_correct"] is True
+    assert 0.72 <= row["confidence"] <= 0.99
+
+
+def test_is_correct_detecta_erro_de_classificacao(spark):
+    eventos = _eventos(1)
+    eventos[0]["predicted_class"] = "Glass"
+
+    row = to_silver(spark.createDataFrame(pd.DataFrame(eventos)), "streaming").collect()[0]
+
+    assert row["predicted_class"] == "glass"
+    assert row["is_correct"] is False
+
+
+def test_deduplicate_mantem_a_ingestao_mais_recente(spark):
+    rows = [
+        {"record_id": "a", "ingestion_timestamp": datetime(2026, 1, 1), "batch_id": "b1", "valor": 1},
+        {"record_id": "a", "ingestion_timestamp": datetime(2026, 1, 2), "batch_id": "b2", "valor": 2},
+        {"record_id": "b", "ingestion_timestamp": datetime(2026, 1, 1), "batch_id": "b1", "valor": 3},
+    ]
+
+    result = {r["record_id"]: r["valor"] for r in deduplicate(spark.createDataFrame(rows)).collect()}
+
+    assert result == {"a": 2, "b": 3}
+
+
+def test_evento_relido_aparece_uma_vez(spark):
+    # Garantia "pelo menos uma vez": o mesmo evento pode chegar duas vezes à Bronze.
+    eventos = _eventos(4)
+    df = spark.createDataFrame(pd.DataFrame(eventos + eventos[:2]))
+
+    assert build_silver_frame(None, df).count() == 4
+
+
+def test_rodar_a_ingestao_batch_duas_vezes_nao_duplica_a_silver(spark, settings, sem_storage):
+    # O bug do projeto original: cada execução somava todas as imagens de novo.
+    com_amostra = settings.__class__(**{**settings.__dict__, "allow_sample_data": True})
+    dataset.create_sample_dataset(com_amostra)
+
+    primeira = bi.run_batch_ingestion(com_amostra, now=T1)
+    segunda = bi.run_batch_ingestion(com_amostra, now=T2)
+
+    assert primeira["records"] == segunda["records"] == 50
+    assert primeira["new_images"] == 50
+    assert segunda["new_images"] == 0
+    assert segunda["uploaded_images"] == 0  # nada reenviado ao storage
+
+    bronze = spark.read.parquet(str(com_amostra.bronze_dir / "batch_metadata"))
+    assert bronze.count() == 100  # a Bronze guarda o histórico das duas execuções
+
+    silver = build_silver_frame(bronze, None)
+    assert silver.count() == 50  # a Silver tem uma linha por imagem
+    assert silver.select("batch_id").distinct().collect()[0]["batch_id"] == segunda["batch_id"]

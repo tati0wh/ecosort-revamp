@@ -29,12 +29,7 @@ def make_image():
 
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
-    """Settings apontando para uma pasta temporária, sem amostra sintética.
-
-    Os valores padrão de `Settings` são lidos das variáveis de ambiente no
-    momento do import (ver README, etapa 1). Por isso os testes passam os
-    caminhos direto no construtor em vez de mexer no ambiente.
-    """
+    """Settings apontando para uma pasta temporária, sem amostra sintética."""
     lakehouse = tmp_path / "lakehouse"
     return Settings(
         data_dir=tmp_path,

@@ -1,102 +1,145 @@
+"""Ingestão batch: registra cada imagem do dataset na camada Bronze.
+
+Idempotência (rodar duas vezes não duplica nada que importe):
+- Metadados: cada execução grava seu próprio Parquet (`batch_id=...`). A Bronze
+  é um histórico só de acréscimo; a Silver mantém uma linha por `record_id`.
+- Imagens: são guardadas uma única vez, num caminho que depende só do
+  conteúdo (`images/<classe>/<image_id><extensão>`), e não da execução. Se o
+  arquivo já existe, não é copiado nem reenviado ao storage.
+
+No projeto original, cada execução copiava e reenviava todas as imagens para
+uma pasta nova, e a Silver não conseguia remover as linhas repetidas.
+"""
+
 from __future__ import annotations
 
-import hashlib
 import shutil
-import uuid
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
-import pandas as pd
-
-from ecosort.class_map import display_class, is_recyclable, normalize_class
+from ecosort.class_map import normalize_class
 from ecosort.config import Settings, get_settings
+from ecosort.contract import image_id_from_path
 from ecosort.dataset import IMAGE_SUFFIXES, download_kaggle_dataset, find_class_directories
-from ecosort.storage import ensure_buckets, upload_directory, upload_file
+
+TURNOS = ("MANHA", "TARDE", "NOITE")
 
 
-def _stable_image_id(path: Path) -> str:
-    digest = hashlib.sha1(path.as_posix().encode("utf-8")).hexdigest()
-    return str(uuid.UUID(digest[:32]))
+@dataclass(frozen=True)
+class PlannedImage:
+    source: Path  # arquivo original no dataset
+    bronze_copy: Path  # onde ele fica na Bronze
+    record: dict  # linha de metadados
 
 
-def _turno(index: int) -> str:
-    return ["MANHA", "TARDE", "NOITE"][index % 3]
+def bronze_image_path(settings: Settings, true_class: str, image_id: str, suffix: str) -> Path:
+    return settings.bronze_dir / "images" / true_class / f"{image_id}{suffix.lower()}"
 
 
-def run_batch_ingestion(settings: Settings | None = None) -> dict:
-    settings = settings or get_settings()
-    ensure_buckets(settings)
-    dataset_root = download_kaggle_dataset(settings)
+def plan_batch(dataset_root: Path, settings: Settings, batch_id: str, ingested_at: datetime) -> list[PlannedImage]:
+    """Monta as linhas de metadados sem gravar nada (fácil de testar)."""
     class_dirs = find_class_directories(dataset_root)
     if not class_dirs:
         raise RuntimeError(f"Nenhuma pasta de classe esperada foi encontrada em {dataset_root}.")
 
-    batch_id = datetime.now(timezone.utc).strftime("batch_%Y%m%dT%H%M%SZ")
-    bronze_batch_dir = settings.bronze_dir / "batch_metadata" / f"batch_id={batch_id}"
-    bronze_image_dir = settings.bronze_dir / "images" / f"batch_id={batch_id}"
-    bronze_batch_dir.mkdir(parents=True, exist_ok=True)
-    bronze_image_dir.mkdir(parents=True, exist_ok=True)
-
-    rows = []
-    total_images = 0
-
+    planned: list[PlannedImage] = []
     for class_name, class_dir in sorted(class_dirs.items()):
-        images = [p for p in class_dir.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES]
-        images = sorted(images)
+        images = sorted(p for p in class_dir.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
         if settings.max_images_per_class > 0:
             images = images[: settings.max_images_per_class]
 
+        true_class = normalize_class(class_name)
         for idx, image_path in enumerate(images):
-            total_images += 1
             rel_path = image_path.relative_to(dataset_root).as_posix()
-            image_id = _stable_image_id(image_path.relative_to(dataset_root))
-            local_copy = bronze_image_dir / normalize_class(class_name) / image_path.name
-            local_copy.parent.mkdir(parents=True, exist_ok=True)
-            if not local_copy.exists():
-                shutil.copy2(image_path, local_copy)
+            image_id = image_id_from_path(rel_path)
+            copy_path = bronze_image_path(settings, true_class, image_id, image_path.suffix)
+            record = {
+                "record_id": image_id,
+                "image_id": image_id,
+                "true_class": true_class,
+                # Sem classificador ainda: a previsão fica vazia, em vez da
+                # confiança 1.0 inventada do original. O modelo entra na etapa 6.
+                "predicted_class": None,
+                "confidence": None,
+                "model_version": None,
+                "image_path": rel_path,
+                "bronze_image_path": copy_path.as_posix(),
+                "file_size_kb": round(image_path.stat().st_size / 1024, 3),
+                "ingestion_timestamp": ingested_at.isoformat(),
+                "event_timestamp": ingested_at.isoformat(),
+                "batch_id": batch_id,
+                "source_type": "batch",
+                "route_id": f"ROTA-{(idx % 5) + 1:02d}",
+                "turno_simulado": TURNOS[idx % 3],
+            }
+            planned.append(PlannedImage(image_path, copy_path, record))
 
-            rows.append(
-                {
-                    "image_id": image_id,
-                    "class_label": display_class(class_name),
-                    "class_label_normalized": normalize_class(class_name),
-                    "recyclable": is_recyclable(class_name),
-                    "file_name": image_path.name,
-                    "source_relative_path": rel_path,
-                    "bronze_image_path": local_copy.as_posix(),
-                    "file_size_kb": round(image_path.stat().st_size / 1024, 3),
-                    "ingestion_timestamp": datetime.now(timezone.utc).isoformat(),
-                    "event_timestamp": datetime.now(timezone.utc).isoformat(),
-                    "batch_id": batch_id,
-                    "source_type": "batch",
-                    "camera_id": None,
-                    "route_id": f"ROTA-{(idx % 5) + 1:02d}",
-                    "turno_simulado": _turno(idx),
-                    "confidence": 1.0,
-                }
-            )
-
-    if not rows:
+    if not planned:
         raise RuntimeError("Nenhuma imagem foi localizada para ingestão batch.")
+    return planned
 
-    df = pd.DataFrame(rows)
-    parquet_path = bronze_batch_dir / "metadata.parquet"
-    df.to_parquet(parquet_path, index=False)
+
+def copy_new_images(planned: list[PlannedImage]) -> list[Path]:
+    """Copia para a Bronze só as imagens que ainda não estão lá. Devolve as novas."""
+    new_files: list[Path] = []
+    for item in planned:
+        if item.bronze_copy.exists():
+            continue
+        item.bronze_copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(item.source, item.bronze_copy)
+        new_files.append(item.bronze_copy)
+    return new_files
+
+
+def write_metadata(records: list[dict], path: Path) -> None:
+    """Grava os metadados em Parquet com tipos explícitos.
+
+    Colunas sempre vazias (como a previsão, por enquanto) precisam de tipo
+    declarado; sem isso o Parquet as grava como tipo "nulo" e o Spark não
+    consegue juntá-las com as do streaming.
+    """
+    import pandas as pd  # import tardio: os testes de unidade não precisam do pandas
+
+    df = pd.DataFrame(records).astype(
+        {"predicted_class": "string", "model_version": "string", "confidence": "float64"}
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(path, index=False)
+
+
+def run_batch_ingestion(settings: Settings | None = None, *, now: datetime | None = None) -> dict:
+    from ecosort.storage import ensure_buckets, upload_file
+
+    settings = settings or get_settings()
+    ensure_buckets(settings)
+    dataset_root = download_kaggle_dataset(settings)
+
+    ingested_at = now or datetime.now(UTC)
+    batch_id = ingested_at.strftime("batch_%Y%m%dT%H%M%S%fZ")
+    planned = plan_batch(dataset_root, settings, batch_id, ingested_at)
+
+    new_images = copy_new_images(planned)
+    parquet_path = settings.bronze_dir / "batch_metadata" / f"batch_id={batch_id}" / "metadata.parquet"
+    write_metadata([p.record for p in planned], parquet_path)
 
     upload_file(settings.minio_bucket_bronze, f"batch_metadata/batch_id={batch_id}/metadata.parquet", parquet_path, settings)
     uploaded_images = 0
     if settings.upload_images_to_minio:
-        uploaded_images = upload_directory(settings.minio_bucket_bronze, f"images/batch_id={batch_id}", bronze_image_dir, settings)
+        for image in new_images:
+            key = image.relative_to(settings.bronze_dir).as_posix()
+            upload_file(settings.minio_bucket_bronze, key, image, settings)
+            uploaded_images += 1
 
-    print(f"[batch] {len(df)} registros gravados em {parquet_path}")
+    print(f"[batch] {len(planned)} registros em {parquet_path}; {len(new_images)} imagens novas na Bronze")
     return {
         "batch_id": batch_id,
-        "records": len(df),
-        "classes": sorted(df["class_label"].unique().tolist()),
-        "parquet_path": str(parquet_path),
+        "records": len(planned),
+        "new_images": len(new_images),
         "uploaded_images": uploaded_images,
+        "classes": sorted({p.record["true_class"] for p in planned}),
+        "parquet_path": str(parquet_path),
         "dataset_root": str(dataset_root),
-        "total_images_seen": total_images,
     }
 
 

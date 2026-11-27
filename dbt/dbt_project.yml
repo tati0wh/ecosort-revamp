@@ -6,13 +6,30 @@ profile: ecosort
 
 model-paths: ["models"]
 macro-paths: ["macros"]
+seed-paths: ["seeds"]
 
 target-path: "target"
 clean-targets:
   - "target"
   - "dbt_packages"
 
+vars:
+  # Onde o Spark grava a Silver em Parquet. O pipeline passa o caminho real
+  # (--vars); os testes apontam para uma Silver de exemplo.
+  silver_path: "/data/lakehouse/silver/parquet/residuos"
+
+seeds:
+  ecosort_dbt:
+    classes_residuos:
+      +column_types:
+        classe: varchar
+        nome_exibicao: varchar
+        reciclavel: boolean
+        destino: varchar
+
 models:
   ecosort_dbt:
+    intermediate:
+      +materialized: view
     gold:
       +materialized: table

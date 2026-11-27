@@ -1,0 +1,18 @@
+version: 2
+
+seeds:
+  - name: classes_residuos
+    description: >
+      Regra de negócio das classes de resíduo: nome de exibição, se é reciclável
+      e para onde vai. É a fonte única da regra: o Python (ecosort.class_map)
+      lê este mesmo arquivo.
+    columns:
+      - name: classe
+        tests: [unique, not_null]
+      - name: reciclavel
+        tests: [not_null]
+      - name: destino
+        tests:
+          - not_null
+          - accepted_values:
+              values: [coleta_seletiva, logistica_reversa, compostagem, reuso_doacao, aterro]

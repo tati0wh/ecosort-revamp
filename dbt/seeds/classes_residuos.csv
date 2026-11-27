@@ -1,0 +1,11 @@
+classe,nome_exibicao,reciclavel,destino
+battery,Battery,false,logistica_reversa
+biological,Biological,false,compostagem
+cardboard,Cardboard,true,coleta_seletiva
+clothes,Clothes,false,reuso_doacao
+glass,Glass,true,coleta_seletiva
+metal,Metal,true,coleta_seletiva
+paper,Paper,true,coleta_seletiva
+plastic,Plastic,true,coleta_seletiva
+shoes,Shoes,false,reuso_doacao
+trash,Trash,false,aterro

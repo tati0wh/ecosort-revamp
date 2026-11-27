@@ -23,7 +23,7 @@
 | 0 | Fork, linha de base reproduzível e atribuição | ✅ concluída |
 | 1 | Testes (pytest, ruff) e CI com GitHub Actions | ✅ concluída |
 | 2 | Redpanda no lugar de Kafka + Zookeeper | ✅ concluída |
-| 3 | Contrato de dados (`true_class` × `predicted_class`) e idempotência | ⏳ |
+| 3 | Contrato de dados (`true_class` × `predicted_class`) e idempotência | ✅ concluída |
 | 4 | Preparação do dataset para ML: deduplicação e split determinístico | ⏳ |
 | 5 | Treino do modelo (Kaggle Notebooks) e exportação para ONNX | ⏳ |
 | 6 | Modelo dentro do pipeline (batch e streaming) | ⏳ |
@@ -63,6 +63,8 @@ ruff check .
 pytest -m "not integration"
 ```
 
+Os testes marcados como `pesado` (Spark, Great Expectations e dbt) precisam de Java e das dependências do Docker; no Windows eles aparecem como *skipped* e rodam no CI.
+
 Os testes de integração precisam de um Redpanda rodando. Com a stack no ar:
 
 ```powershell
@@ -70,7 +72,7 @@ $env:ECOSORT_TEST_KAFKA_BOOTSTRAP = "localhost:29092"
 pytest -m integration -v
 ```
 
-O mesmo roda no GitHub Actions a cada push (`.github/workflows/ci.yml`): lint e testes de unidade, testes de integração contra um Redpanda descartável e validação do `docker-compose.yml`.
+O mesmo roda no GitHub Actions a cada push (`.github/workflows/ci.yml`): lint e testes de unidade; Spark, Great Expectations e dbt de ponta a ponta (Bronze → Gold); integração contra um Redpanda descartável; e validação do `docker-compose.yml`.
 
 As instruções do projeto original estão preservadas mais abaixo como registro histórico; onde divergirem, valem as desta seção.
 
@@ -110,6 +112,19 @@ As instruções do projeto original estão preservadas mais abaixo como registro
 - **Tópico criado explicitamente** (3 partições) em vez de depender da criação automática, e o nome do arquivo Parquet de cada lote passou a ter microssegundos para dois lotes no mesmo segundo não se sobrescreverem.
 - **Teste de integração no CI:** um job sobe um Redpanda descartável e roda produtor e consumidor de verdade: 10 eventos vão e voltam, o mesmo grupo não relê as mensagens antigas, e só as novas chegam depois.
 - **Ainda simulado:** a classificação continua sendo a classe verdadeira com confiança sorteada. Um teste documenta isso de propósito; ele será trocado na etapa 6, quando entrar o modelo.
+
+### Etapa 3 — Contrato de dados e idempotência
+
+- **Verdade separada da previsão.** No original, a Silver tinha uma coluna `class_label` preenchida ora com a classe real, ora com a "previsão" (`coalesce(class_label, predicted_class)`). Agora o contrato (`src/ecosort/contract.py`) tem `true_class` (o gabarito, vindo da pasta do dataset) e, separados, `predicted_class`, `confidence`, `model_version` e `is_correct`. É o que vai permitir medir o modelo na etapa 7. O Spark, o Great Expectations e os testes do dbt seguem a mesma lista de colunas.
+- **Sem previsão inventada.** O batch gravava `confidence = 1.0` sem modelo nenhum. Agora a previsão do batch fica vazia, e o streaming marca a sua como `model_version = "simulacao-v0"`. Um dado falso com cara de verdadeiro é pior do que um dado ausente.
+- **Chave única por linha (`record_id`).** É o `image_id` no batch (hash do caminho da imagem, o mesmo algoritmo do original, com teste que garante isso) e o `event_id` no streaming. O `image_id` do streaming passou a ser o da imagem, e não o do evento, então dá para cruzar observações da mesma imagem.
+- **Bug corrigido: rodar o pipeline duas vezes duplicava a Silver.** Cada execução tinha um `batch_id` e um `event_timestamp` novos, e o `dropDuplicates` não reconhecia as linhas repetidas. Agora a Bronze continua guardando o histórico de cada execução (só acréscimo), e a Silver mantém uma linha por `record_id`, a da ingestão mais recente (*window function* com `row_number`). Um teste roda a ingestão duas vezes: a Bronze fica com 100 linhas e a Silver com 50.
+- **Imagens guardadas uma vez só.** O original copiava e reenviava ao storage as 12 mil imagens a cada execução, numa pasta nova por `batch_id`. Agora o caminho depende só da imagem (`images/<classe>/<image_id>.jpg`): o que já existe não é copiado nem reenviado.
+- **Regra de negócio em seed do dbt.** `dbt/seeds/classes_residuos.csv` diz, para cada classe, o nome de exibição, se é reciclável e o destino (coleta seletiva, logística reversa, compostagem, reuso/doação ou aterro). É a fonte única: o dbt carrega a seed no banco, e o Python (`class_map.py`) lê o mesmo arquivo. A Silver guarda só fatos; um modelo intermediário (`int_residuos_classificados`) aplica as regras, e os modelos gold leem dele.
+- **Testes do dbt que protegem o contrato:** `record_id` único, classe real e prevista existentes na seed (`relationships`), `model_version` obrigatória quando há previsão. Para conferir, apaguei uma classe da seed: o `dbt build` falhou.
+- **Spark sem UDF em Python.** A normalização das classes virou funções nativas do Spark (`lower`, `regexp_replace`, `create_map`). Uma UDF em Python manda cada linha da JVM para um processo Python e de volta; além de lento, exigia que os workers enxergassem o pacote `ecosort`.
+- **Transformação separada da leitura e da gravação.** `to_silver`, `deduplicate` e `build_silver_frame` recebem e devolvem DataFrames, então são testadas com um Spark local, sem Delta nem object storage. Um job novo no CI roda esses testes e um de ponta a ponta: Bronze → Silver → Great Expectations → `dbt build` → Gold.
+- **`config.py` corrigido:** cada campo de `Settings` agora lê o ambiente quando o objeto é criado (`default_factory`), e não no import do módulo.
 
 ---
 

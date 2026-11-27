@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import duckdb
 
 from ecosort.config import Settings, get_settings
 from ecosort.storage import ensure_buckets, upload_directory
+
+# src/ecosort/transformation/build_gold.py -> raiz do projeto (no Docker: /app).
+DBT_PROJECT_DIR = Path(__file__).resolve().parents[3] / "dbt"
 
 GOLD_MODELS = [
     "fct_residuos_por_classe",
@@ -25,8 +30,14 @@ def run_dbt_gold(settings: Settings | None = None) -> dict:
         settings.duckdb_path.unlink()
 
     print("[dbt] Executando dbt build...")
+    silver_path = (settings.silver_dir / "parquet" / "residuos").as_posix()
     subprocess.run(
-        ["dbt", "build", "--project-dir", "/app/dbt", "--profiles-dir", "/app/dbt"],
+        [
+            "dbt", "build",
+            "--project-dir", str(DBT_PROJECT_DIR),
+            "--profiles-dir", str(DBT_PROJECT_DIR),
+            "--vars", json.dumps({"silver_path": silver_path}),
+        ],
         check=True,
     )
 

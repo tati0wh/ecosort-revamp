@@ -72,7 +72,7 @@ def test_registros_tem_linhagem_do_broker(settings):
     assert registro["kafka_partition"] == 1
     assert registro["kafka_offset"] == 1
     assert registro["kafka_topic"] == "residuos-eventos"
-    assert registro["image_id"] == registro["event_id"]
+    assert registro["record_id"] == registro["event_id"]
 
 
 def test_falha_ao_gravar_nao_confirma_offset(settings):
