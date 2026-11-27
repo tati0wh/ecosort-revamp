@@ -29,7 +29,29 @@ jobs:
         run: ruff check .
 
       - name: Testes de unidade
-        run: pytest -m "not integration and not pesado"
+        run: pytest -m "not integration and not pesado and not treino"
+
+  treino-smoke:
+    name: "Treino: smoke test na CPU"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements-dev.txt
+            requirements-treino.txt
+
+      - name: Instalar dependências (PyTorch para CPU)
+        run: pip install -r requirements-dev.txt -r requirements-treino.txt
+
+      # Treina 2 épocas com pesos aleatórios num dataset sintético minúsculo:
+      # não mede qualidade, garante que o script do notebook não quebrou.
+      - name: Smoke test do treino
+        run: pytest -m treino -v
 
   spark-dbt:
     name: Spark, Great Expectations e dbt

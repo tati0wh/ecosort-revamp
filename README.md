@@ -137,6 +137,7 @@ As instruções do projeto original estão preservadas mais abaixo como registro
 - **O split é versionado no Git.** O treino (etapa 5) e o pipeline usam o mesmo arquivo, e qualquer mudança na divisão aparece num diff.
 - **As câmeras só mostram imagens de teste.** O produtor de streaming filtra o inventário pelo manifesto. Quando o modelo entrar no pipeline (etapa 6), ele vai classificar fotos que nunca viu, como aconteceria numa esteira de verdade.
 - **Bug corrigido: a amostra sintética impedia o download real.** Sem credenciais, o pipeline gera 50 imagens de amostra; depois, mesmo com credenciais, ele achava "dataset já encontrado" e nunca baixava o real. Agora a amostra é marcada com um arquivo (`_AMOSTRA_SINTETICA.txt`) e é trocada pelo dataset real quando há credenciais.
+- **Resultado no dataset real** (`ml/split_report.json`): os 12.259 arquivos ficaram `ok`: nenhuma duplicata exata, nenhum rótulo conflitante e nenhuma imagem ilegível. O split ficou em 8.524 / 1.871 / 1.864 (69,5% / 15,3% / 15,2%); por classe, o teste variou de 13,9% (biological, trash) a 17,6% (battery). O relatório também mostrou um **desbalanceamento de 4×** entre a maior classe (clothes, 1.892 imagens) e a menor (trash, 453), o que orientou a avaliação do modelo na etapa 5.
 - **Limite conhecido:** só duplicatas **exatas** (mesmos bytes) são detectadas. A mesma foto redimensionada ou recomprimida tem outro hash; detectar isso exigiria um hash perceptual, que fica como melhoria futura.
 
 ---

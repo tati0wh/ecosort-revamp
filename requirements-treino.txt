@@ -1,0 +1,9 @@
+# Dependências do smoke test do treino no CI (PyTorch para CPU).
+# O treino de verdade roda no Kaggle, com GPU, onde o PyTorch já vem instalado.
+--index-url https://download.pytorch.org/whl/cpu
+--extra-index-url https://pypi.org/simple
+torch==2.15.0
+torchvision==0.29.2
+onnx==1.23.2
+onnxruntime==1.32.0
+onnxscript==0.7.2
