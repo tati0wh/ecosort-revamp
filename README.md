@@ -25,7 +25,7 @@
 | 2 | Redpanda no lugar de Kafka + Zookeeper | ✅ concluída |
 | 3 | Contrato de dados (`true_class` × `predicted_class`) e idempotência | ✅ concluída |
 | 4 | Preparação do dataset para ML: deduplicação e split determinístico | ✅ concluída |
-| 5 | Treino do modelo (Kaggle Notebooks) e exportação para ONNX | ⏳ |
+| 5 | Treino do modelo (Kaggle Notebooks) e exportação para ONNX | ✅ concluída |
 | 6 | Modelo dentro do pipeline (batch e streaming) | ⏳ |
 | 7 | Qualidade do modelo como qualidade de dados + revisão humana | ⏳ |
 | 8 | Fundação na AWS com Terraform (orçamento, S3, IAM) | ⏳ |
@@ -139,6 +139,46 @@ As instruções do projeto original estão preservadas mais abaixo como registro
 - **Bug corrigido: a amostra sintética impedia o download real.** Sem credenciais, o pipeline gera 50 imagens de amostra; depois, mesmo com credenciais, ele achava "dataset já encontrado" e nunca baixava o real. Agora a amostra é marcada com um arquivo (`_AMOSTRA_SINTETICA.txt`) e é trocada pelo dataset real quando há credenciais.
 - **Resultado no dataset real** (`ml/split_report.json`): os 12.259 arquivos ficaram `ok`: nenhuma duplicata exata, nenhum rótulo conflitante e nenhuma imagem ilegível. O split ficou em 8.524 / 1.871 / 1.864 (69,5% / 15,3% / 15,2%); por classe, o teste variou de 13,9% (biological, trash) a 17,6% (battery). O relatório também mostrou um **desbalanceamento de 4×** entre a maior classe (clothes, 1.892 imagens) e a menor (trash, 453), o que orientou a avaliação do modelo na etapa 5.
 - **Limite conhecido:** só duplicatas **exatas** (mesmos bytes) são detectadas. A mesma foto redimensionada ou recomprimida tem outro hash; detectar isso exigiria um hash perceptual, que fica como melhoria futura.
+
+### Etapa 5 — Treino do modelo
+
+**Resultado** (teste com 1.864 imagens nunca vistas no treino nem na escolha do modelo): **acurácia 95,9%, F1 macro 0,949**. Detalhes em [`ml/modelo/model_card.md`](ml/modelo/model_card.md).
+
+| Classe | Imagens | Precisão | Recall | F1 |
+|---|---|---|---|---|
+| battery | 133 | 0,985 | 0,977 | 0,981 |
+| biological | 97 | 0,960 | 0,990 | 0,975 |
+| cardboard | 201 | 0,946 | 0,955 | 0,950 |
+| clothes | 292 | 1,000 | 0,979 | 0,990 |
+| glass | 263 | 0,966 | 0,966 | 0,966 |
+| metal | 132 | 0,899 | 0,947 | 0,923 |
+| paper | 206 | 0,955 | 0,917 | 0,936 |
+| plastic | 249 | 0,967 | 0,944 | 0,955 |
+| shoes | 228 | 0,987 | 0,991 | 0,989 |
+| trash | 63 | 0,775 | 0,873 | 0,821 |
+
+![Matriz de confusão no teste](ml/modelo/confusion_matrix.png)
+
+**Decisões**
+- **Código versionado, notebook fino.** O treino está em `ml/training/train.py`; o notebook do Kaggle só clona o repositório e chama o script. O código é testado no CI (um *smoke test* treina 2 épocas na CPU com um dataset sintético) e o commit usado fica registrado na saída do notebook.
+- **GPU gratuita do Kaggle** (Tesla T4): 9,2 minutos de treino, dentro da cota semanal de 30 horas. O dataset fica anexado ao notebook, sem download.
+- **Transfer learning em duas fases** com EfficientNet-B0 pré-treinada no ImageNet: 3 épocas treinando só a camada final (F1 macro na validação chegou a 0,85), depois a rede toda com taxa de aprendizado menor (chegou a 0,958). Parada antecipada após 4 épocas sem melhora.
+- **Pesos por classe (1/√frequência)** na função de perda, para o desbalanceamento de 4× não deixar `trash` de lado.
+- **Validação escolhe, teste confirma.** A melhor época foi escolhida pelo F1 macro na validação (0,958); o teste foi usado uma vez, no fim (0,949). A diferença pequena indica que a escolha não "decorou" a validação.
+- **ONNX** para o pipeline: roda na CPU com o `onnxruntime`, sem PyTorch na imagem Docker. A exportação é conferida contra o PyTorch (diferença máxima de 8,8e-06 nos logits) e aceita lotes de qualquer tamanho. O código escolhe o exportador conforme a versão do PyTorch, porque não controlamos a versão do Kaggle.
+- **Modelo no GitHub Release, não no Git** (ver [`ml/modelo/README.md`](ml/modelo/README.md)).
+
+**O que os erros dizem**
+- `trash` é o ponto fraco, sobretudo na **precisão** (0,775): o modelo chama de "lixo comum" coisas que não são (9 papéis, 3 plásticos, 2 papelões). É a classe "resto", sem aparência típica.
+- As confusões fazem sentido visualmente: plástico → vidro (9; garrafas transparentes), papel → lixo (9), papelão → papel (5).
+- Os erros têm custos diferentes: 22 recicláveis foram previstos como não recicláveis (material que deixa de ser reciclado) e 17 não recicláveis como recicláveis (contaminação da coleta seletiva). **Uma bateria foi prevista como lixo comum**: o erro mais grave para o negócio.
+
+**Confiança e calibração (base da etapa 7)**
+- O modelo é **subconfiante**: confiança média de 0,906 para uma acurácia de 0,959 (ECE 0,055), efeito do *label smoothing*. É o lado seguro do erro: manda para revisão mais do que precisaria.
+- A confiança separa bem acertos (média 0,92) de erros (0,59). Com um limiar de 0,80, 88,5% das previsões seriam aceitas automaticamente com 99,3% de acerto, e 11,5% iriam para revisão humana.
+- **Um limiar único não basta:** a bateria prevista como lixo tinha confiança 0,86 e passaria por um limiar de 0,80. Classes perigosas precisam de regra própria, o que exige guardar a probabilidade de cada classe, e não só a vencedora.
+
+**Limitações** (também no model card): as fotos do dataset são padronizadas, com um objeto por foto e sem as condições de uma esteira real (luz, sujeira, sobreposição); o desempenho em produção tende a ser menor. Só duplicatas exatas foram removidas.
 
 ---
 

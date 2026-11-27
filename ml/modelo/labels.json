@@ -1,0 +1,27 @@
+{
+  "classes": [
+    "battery",
+    "biological",
+    "cardboard",
+    "clothes",
+    "glass",
+    "metal",
+    "paper",
+    "plastic",
+    "shoes",
+    "trash"
+  ],
+  "image_size": 224,
+  "mean": [
+    0.485,
+    0.456,
+    0.406
+  ],
+  "std": [
+    0.229,
+    0.224,
+    0.225
+  ],
+  "input": "image (N, 3, 224, 224), RGB, valores 0-1 normalizados com mean/std",
+  "output": "logits (N, n_classes); aplicar softmax para obter a confiança"
+}
