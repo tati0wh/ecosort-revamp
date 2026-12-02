@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import random
 from datetime import UTC, datetime
 
 import pytest
 
-from ecosort.contract import SIMULATED_MODEL_VERSION, image_id_from_path
+from ecosort.contract import image_id_from_path
+from ecosort.ml.classifier import Prediction
 from ecosort.streaming import events
 from ecosort.streaming.events import InventoryItem
 
@@ -37,8 +39,8 @@ def test_evento_tem_o_contrato_esperado():
     event = events.simulate_camera_event(ITEM, random.Random(42), AGORA)
 
     assert set(event) == {
-        "event_id", "camera_id", "timestamp", "image_path", "image_id", "true_class", "split", "predicted_class",
-        "confidence", "model_version", "route_id", "turno_simulado", "source_type",
+        "event_id", "camera_id", "timestamp", "image_path", "image_id", "true_class", "split",
+        "route_id", "turno_simulado", "source_type",
     }
     assert event["timestamp"] == "2026-11-26T12:00:00+00:00"
     assert event["image_path"] == ITEM.image_path
@@ -50,16 +52,35 @@ def test_evento_tem_o_contrato_esperado():
     assert event["source_type"] == "streaming"
 
 
-def test_classificacao_ainda_e_simulada():
-    # Documenta o comportamento herdado do original, que a etapa 6 substitui:
-    # a "previsão" é a classe verdadeira e a confiança é sorteada.
-    confiancas = []
-    for seed in range(200):
-        event = events.simulate_camera_event(ITEM, random.Random(seed), AGORA)
-        assert event["predicted_class"] == event["true_class"]
-        assert event["model_version"] == SIMULATED_MODEL_VERSION
-        confiancas.append(event["confidence"])
-    assert 0.72 <= min(confiancas) and max(confiancas) <= 0.99
+def test_camera_nao_publica_previsao():
+    # Até a etapa 6a, a "previsão" era a classe verdadeira com confiança sorteada.
+    # Agora a câmera só fotografa; quem classifica é o serviço do modelo.
+    event = events.simulate_camera_event(ITEM, random.Random(1), AGORA)
+    assert not {"predicted_class", "confidence", "model_version", "class_probabilities"} & set(event)
+
+
+def test_apply_prediction_acrescenta_a_previsao_sem_alterar_o_evento():
+    event = events.simulate_camera_event(ITEM, random.Random(1), AGORA)
+    original = dict(event)
+    pred = Prediction("glass", 0.8123456789, {"glass": 0.812346, "plastic": 0.187654})
+
+    classified = events.apply_prediction(event, pred, "modelo-v1", AGORA)
+
+    assert event == original  # o evento recebido não é modificado
+    assert {k: classified[k] for k in original} == original
+    assert classified["predicted_class"] == "glass"
+    assert classified["confidence"] == 0.812346
+    assert json.loads(classified["class_probabilities"]) == {"glass": 0.812346, "plastic": 0.187654}
+    assert classified["model_version"] == "modelo-v1"
+    assert classified["classified_at"] == AGORA.isoformat()
+
+
+def test_failed_event_guarda_o_evento_original_e_o_motivo():
+    event = events.simulate_camera_event(ITEM, random.Random(1), AGORA)
+
+    falha = events.failed_event(event, "FileNotFoundError: x", "modelo-v1", AGORA)
+
+    assert falha == {"event": event, "error": "FileNotFoundError: x", "model_version": "modelo-v1", "failed_at": AGORA.isoformat()}
 
 
 def test_mesma_semente_gera_o_mesmo_evento():

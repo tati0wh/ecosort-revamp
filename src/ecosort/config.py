@@ -71,6 +71,15 @@ class Settings:
     kafka_bootstrap_servers: str = _env_str("KAFKA_BOOTSTRAP_SERVERS", "redpanda:9092")
     kafka_topic: str = _env_str("KAFKA_TOPIC", "residuos-eventos")
     kafka_consumer_group: str = _env_str("KAFKA_CONSUMER_GROUP", "ecosort-bronze-writer")
+    # Etapa 6b: as câmeras publicam em kafka_topic; o classificador lê de lá e
+    # publica em kafka_classified_topic (lido pelo gravador da Bronze). Eventos
+    # que não dá para classificar vão para kafka_dlq_topic.
+    kafka_classified_topic: str = _env_str("KAFKA_CLASSIFIED_TOPIC", "residuos-classificados")
+    kafka_dlq_topic: str = _env_str("KAFKA_DLQ_TOPIC", "residuos-eventos-dlq")
+    kafka_classifier_group: str = _env_str("KAFKA_CLASSIFIER_GROUP", "ecosort-classifier")
+    # No pipeline (modo não contínuo), cada etapa do streaming para quando o
+    # tópico fica este tempo sem mensagens novas.
+    stream_idle_seconds: int = _env_int("ECOSORT_STREAM_IDLE_SECONDS", 5)
     stream_events_on_pipeline: int = _env_int("ECOSORT_STREAM_EVENTS_ON_PIPELINE", 25)
     stream_seconds: int = _env_int("ECOSORT_STREAM_SECONDS", 20)
 

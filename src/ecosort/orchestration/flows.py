@@ -12,6 +12,7 @@ from ecosort.ml.inference import classify_batch
 from ecosort.processing.spark_jobs import build_silver_candidate, promote_candidate_to_silver
 from ecosort.quality.validate_silver import validate_silver_candidate
 from ecosort.storage import ensure_buckets
+from ecosort.streaming.classifier_service import classify_stream
 from ecosort.transformation.build_gold import run_dbt_gold
 
 
@@ -37,16 +38,19 @@ def kafka_simulation_task() -> dict:
     logger = get_run_logger()
     if settings.stream_events_on_pipeline <= 0:
         logger.info("Simulação Kafka desabilitada por ECOSORT_STREAM_EVENTS_ON_PIPELINE=0")
-        return {"sent": 0, "consumed": 0}
+        return {"sent": 0, "classified": 0, "consumed": 0}
 
-    # Producer primeiro, consumer em seguida. O consumer usa um grupo fixo e só
-    # confirma o offset depois de gravar na Bronze: cada execução lê apenas o
-    # que ainda não foi gravado (antes, um grupo novo por execução relia o
-    # tópico desde o início).
+    # Câmeras -> classificador -> gravador da Bronze, um depois do outro.
+    # Cada consumidor tem grupo fixo e só confirma o offset depois de entregar
+    # o resultado, então cada execução processa só o que ainda não foi
+    # processado. O classificador e o gravador param quando o tópico fica
+    # alguns segundos sem mensagens novas (ECOSORT_STREAM_IDLE_SECONDS).
     sent = produce_events(count=settings.stream_events_on_pipeline, continuous=False, settings=settings)
     time.sleep(2)
-    consumed = consume_events(count=settings.stream_events_on_pipeline, continuous=False, settings=settings)
-    return {"sent": sent, "consumed": consumed}
+    idle = settings.stream_idle_seconds
+    classified = classify_stream(settings=settings, timeout_seconds=120, idle_seconds=idle)
+    consumed = consume_events(settings=settings, timeout_seconds=120, idle_seconds=idle)
+    return {"sent": sent, "classified": classified, "consumed": consumed}
 
 
 @task(retries=1, retry_delay_seconds=5)

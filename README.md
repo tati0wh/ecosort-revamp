@@ -26,7 +26,7 @@
 | 3 | Contrato de dados (`true_class` × `predicted_class`) e idempotência | ✅ concluída |
 | 4 | Preparação do dataset para ML: deduplicação e split determinístico | ✅ concluída |
 | 5 | Treino do modelo (Kaggle Notebooks) e exportação para ONNX | ✅ concluída |
-| 6 | Modelo dentro do pipeline: 6a batch ✅, 6b streaming ⏳ | 🔄 em andamento |
+| 6 | Modelo dentro do pipeline (6a batch, 6b streaming) | ✅ concluída |
 | 7 | Qualidade do modelo como qualidade de dados + revisão humana | ⏳ |
 | 8 | Fundação na AWS com Terraform (orçamento, S3, IAM) | ⏳ |
 | 9 | Armazenamento local → Amazon S3 | ⏳ |
@@ -50,6 +50,8 @@ docker compose up --build
 | Metabase | http://localhost:3000 |
 
 Na primeira execução, o pipeline baixa o modelo (16 MB, do GitHub Release) e classifica todas as imagens do dataset uma vez; com as 12 mil imagens reais, isso leva alguns minutos na CPU. Nas execuções seguintes, só imagens novas são classificadas.
+
+Para ver o streaming rodando sem parar (câmeras → classificador → Bronze), suba também o perfil `streaming`: `docker compose --profile streaming up`. As mensagens de cada tópico aparecem no Redpanda Console.
 
 Na primeira vez, se for usar os serviços de streaming avulsos (`--profile streaming`), construa a imagem antes com `docker compose build pipeline`.
 
@@ -200,7 +202,30 @@ As instruções do projeto original estão preservadas mais abaixo como registro
 - **A versão do dataset era escolhida por acaso.** O dataset do Kaggle traz as mesmas 12.259 fotos em três pastas (`original`, `standardized_256` e `standardized_384`), e o log dizia "36.777 imagens". O código procurava as pastas de classe em todas elas, e a última encontrada vencia: `standardized_384` só era a escolhida por causa da ordem em que o sistema de arquivos lista as pastas. Se essa ordem mudasse, o pipeline leria outra versão, os caminhos deixariam de bater com o manifesto e tudo ficaria sem `split`, sem erro nenhum. Agora a versão é explícita (`DATASET_VARIANT`), uma classe em duas pastas é erro, o log conta só as imagens usadas, e um teste garante que o manifesto e o código usam a mesma versão. De quebra, a listagem do dataset na ingestão caiu de 6 min 40 s para 48 s, porque as outras duas pastas deixaram de ser varridas.
 - **Conflito de dependências:** o pacote `onnx`, usado para gerar o modelo de teste, exigia uma versão do `protobuf` incompatível com o dbt. Ele saiu do ambiente; o arquivo gerado foi versionado.
 
-**Ainda simulado:** a classificação do **streaming** continua sorteada (`simulacao-v0`). Ela vira um serviço com o modelo na etapa 6b.
+**Streaming:** nesta etapa a previsão das câmeras ainda era sorteada (`simulacao-v0`); a etapa 6b trocou isso pelo modelo.
+
+### Etapa 6b — Classificação em tempo real no streaming
+
+**O que mudou:** a câmera só fotografa. Um serviço novo (`streaming/classifier_service.py`) lê cada evento, classifica a foto com o mesmo modelo do batch e publica o resultado em outro tópico, de onde o gravador da Bronze lê.
+
+```
+câmeras ──► residuos-eventos ──► classificador ──► residuos-classificados ──► gravador da Bronze
+                                       │
+                                       └──► residuos-eventos-dlq (o que não deu para classificar)
+```
+
+**Decisões**
+- **Um tópico por estágio.** O evento cru e o evento classificado ficam em tópicos separados. Dá para reclassificar tudo com um modelo novo relendo `residuos-eventos` com outro grupo de consumidores, sem mexer nas câmeras; e o Redpanda Console mostra a entrada e a saída do modelo lado a lado.
+- **Publicar, esperar a confirmação, e só então confirmar a leitura.** O classificador publica o lote, espera o broker confirmar (`flush`) e só depois faz o commit do offset de leitura. Se a publicação falhar, nada é confirmado e o lote é classificado de novo. É a mesma garantia "pelo menos uma vez" da etapa 2, agora com dois tópicos. Um teste inverte a ordem de propósito: 5 testes falham.
+- **Fila de erros (*dead-letter queue*).** Foto inexistente, ilegível ou mensagem corrompida não trava o serviço: o evento vai para `residuos-eventos-dlq` com o motivo, a leitura é confirmada e o serviço segue. Sem isso, uma única mensagem ruim faria o serviço cair e reler a mesma mensagem para sempre.
+- **O caminho da foto vem de uma mensagem, então é conferido.** O classificador só abre arquivos dentro da pasta do dataset; `../../etc/passwd` vai para a fila de erros.
+- **Lotes pequenos.** As fotos que chegam juntas (até 32, ou o que chegou em 2 segundos) vão numa chamada só ao modelo.
+- **Considerado e não usado: transações do Kafka (*exactly-once*).** Elas tornariam "ler, classificar e publicar" atômico, mas a gravação na Bronze acontece fora do Kafka de qualquer jeito, e a Silver já remove repetições pelo `event_id`. A complexidade extra não compraria nada aqui.
+- **Fim da previsão sorteada.** Eventos antigos com `simulacao-v0` continuam na Bronze, porque o evento aconteceu; a Silver descarta só a previsão falsa deles. Na primeira execução, o classificador (grupo novo) relê o histórico ainda guardado no tópico e reclassifica esses eventos com o modelo: a Silver fica com a versão mais recente de cada um.
+
+**Bug evitado antes de acontecer:** no modo do pipeline, o classificador e o gravador param quando o tópico fica alguns segundos sem mensagens. Num broker de verdade, entrar no grupo e receber as partições (*rebalance*) leva alguns segundos; se a contagem começasse no segundo zero, eles desistiriam antes da primeira mensagem. Com o broker falso dos testes isso nunca aparece. Agora há um tempo de partida (10 s) antes de contar a ociosidade, e um teste com um consumidor "lento" garante isso.
+
+**Testes:** 8 de unidade com o modelo minúsculo e o broker falso, e um de integração no CI contra um Redpanda de verdade: 9 eventos das câmeras viram 9 eventos classificados na Bronze, uma foto inexistente vai para a fila de erros, e rodar o classificador de novo não reclassifica nada.
 
 ---
 

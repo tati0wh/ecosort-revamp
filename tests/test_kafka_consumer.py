@@ -124,3 +124,23 @@ def test_consumidor_injetado_nao_e_fechado(settings):
     consumer = FakeConsumer(_mensagens(1))
     _consumir(settings, consumer, SinkFalso(), count=1)
     assert consumer.closed is False
+
+
+def test_para_quando_o_topico_fica_ocioso(settings):
+    consumer = FakeConsumer(_mensagens(2))
+    sink = SinkFalso()
+
+    resultado = consume_events(
+        timeout_seconds=30,
+        settings=settings,
+        consumer=consumer,
+        sink=sink,
+        clock=FakeClock(step=0.1),
+        poll_seconds=0,
+        idle_seconds=1,
+        startup_seconds=0,
+    )
+
+    assert resultado["events"] == 2
+    assert consumer.polls < 20  # parou pela ociosidade, bem antes do timeout de 30 s
+    assert consumer.commits == 1

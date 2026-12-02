@@ -1,4 +1,8 @@
-"""Consumidor: lê os eventos do Redpanda e grava lotes na camada Bronze.
+"""Consumidor: lê os eventos já classificados do Redpanda e grava lotes na Bronze.
+
+Desde a etapa 6b ele lê o tópico classificado (`KAFKA_CLASSIFIED_TOPIC`),
+onde o serviço `ecosort.streaming.classifier_service` publica cada foto das
+câmeras com a previsão do modelo.
 
 Garantia "pelo menos uma vez" (at-least-once): o offset só é confirmado
 (commit) depois que o lote foi gravado. Se o processo cair entre a gravação
@@ -66,6 +70,8 @@ def consume_events(
     batch_size: int = 100,
     flush_seconds: float = 10.0,
     poll_seconds: float = 1.0,
+    idle_seconds: float | None = None,
+    startup_seconds: float = 10.0,
 ) -> dict:
     settings = settings or get_settings()
     timeout_seconds = timeout_seconds or settings.stream_seconds
@@ -74,12 +80,15 @@ def consume_events(
     if own_consumer:
         from ecosort.streaming import transport
 
-        transport.ensure_topic(settings.kafka_bootstrap_servers, settings.kafka_topic)
+        transport.ensure_topic(settings.kafka_bootstrap_servers, settings.kafka_classified_topic)
         consumer = transport.make_consumer(settings.kafka_bootstrap_servers, settings.kafka_consumer_group)
-        consumer.subscribe([settings.kafka_topic])
+        consumer.subscribe([settings.kafka_classified_topic])
 
     deadline = clock() + timeout_seconds
     last_flush = clock()
+    # A ociosidade só começa a contar depois da partida: entrar no grupo e
+    # receber as partições (rebalance) leva alguns segundos num broker de verdade.
+    last_message = last_flush + startup_seconds
     pending: list[dict] = []
     total = 0
     outputs: list[str] = []
@@ -98,12 +107,15 @@ def consume_events(
                 break
             if not continuous and clock() >= deadline:
                 break
+            if not continuous and idle_seconds is not None and clock() - last_message >= idle_seconds:
+                break
 
             msg = consumer.poll(poll_seconds)
             if msg is not None:
                 if msg.error():
                     print(f"[consumer] erro do broker ignorado: {msg.error()}")
                 else:
+                    last_message = clock()
                     event = decode_event(msg.value())
                     pending.append(
                         to_bronze_record(

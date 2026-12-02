@@ -59,7 +59,7 @@ services:
       timeout: 5s
       retries: 12
 
-  # Os serviços Python (prefect-server, pipeline, kafka-producer e kafka-consumer)
+  # Os serviços Python (prefect-server, pipeline, kafka-producer, stream-classifier e kafka-consumer)
   # usam a MESMA imagem. Só o `pipeline` a constrói; os outros reaproveitam.
   # Antes, cada serviço com `build:` gerava uma cópia própria da imagem
   # (vários GB cada), o que dobrava o tempo de build e o espaço em disco.
@@ -150,6 +150,24 @@ services:
       - ./data:/data
       - ./kaggle:/root/.kaggle:ro
     command: python -m ecosort.ingestion.kafka_producer --continuous
+
+  # Etapa 6b: classifica em tempo real as fotos publicadas pelas câmeras.
+  # Lê residuos-eventos, publica em residuos-classificados (e erros na DLQ).
+  # Usa o mesmo modelo do batch, baixado e conferido em /data/models.
+  stream-classifier:
+    image: ecosort-app:local
+    pull_policy: never
+    profiles: ["streaming"]
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      - PYTHONPATH=/app/src
+    volumes:
+      - ./data:/data
+    command: python -m ecosort.streaming.classifier_service --continuous
 
   kafka-consumer:
     image: ecosort-app:local

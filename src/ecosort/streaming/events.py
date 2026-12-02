@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ecosort.class_map import normalize_class
-from ecosort.contract import SIMULATED_MODEL_VERSION, image_id_from_path
+from ecosort.contract import image_id_from_path
 from ecosort.dataset import IMAGE_SUFFIXES, find_class_directories
 
 CAMERAS = ("CAM-01", "CAM-02", "CAM-03")
@@ -61,31 +61,45 @@ def build_inventory(
 def simulate_camera_event(item: InventoryItem, rng: random.Random, now: datetime) -> dict:
     """Monta o evento que uma câmera publicaria ao fotografar um resíduo.
 
-    O evento segue o contrato da Silver (`ecosort.contract`): a verdade
-    (`true_class`, o gabarito do dataset) fica separada da previsão
-    (`predicted_class`, `confidence`, `model_version`).
-
-    ATENÇÃO: a previsão ainda é simulada, como no projeto original: é a
-    própria classe verdadeira, com confiança sorteada. Por isso o
-    `model_version` é "simulacao-v0". O modelo real substitui isso na etapa 6.
+    A câmera só fotografa: o evento não traz previsão. Quem classifica é o
+    serviço `ecosort.streaming.classifier_service`, que lê este evento, roda o
+    modelo e publica o resultado em outro tópico (`apply_prediction`).
+    `true_class` é o gabarito do dataset, que numa esteira real não existiria;
+    aqui ele permite medir o modelo também no streaming.
     O `rng` e o `now` vêm de fora para o teste conseguir reproduzir o evento.
     """
-    true_class = normalize_class(item.class_name)
     return {
         "event_id": str(uuid.UUID(int=rng.getrandbits(128), version=4)),
         "camera_id": rng.choice(CAMERAS),
         "timestamp": now.isoformat(),
         "image_path": item.image_path,
         "image_id": image_id_from_path(item.image_path),
-        "true_class": true_class,
+        "true_class": normalize_class(item.class_name),
         "split": item.split,
-        "predicted_class": true_class,
-        "confidence": round(rng.uniform(0.72, 0.99), 4),
-        "model_version": SIMULATED_MODEL_VERSION,
         "route_id": f"ROTA-{rng.randint(1, N_ROTAS):02d}",
         "turno_simulado": rng.choice(TURNOS),
         "source_type": "streaming",
     }
+
+
+def apply_prediction(event: dict, prediction, model_version: str, now: datetime) -> dict:
+    """Evento classificado: o evento da câmera mais a previsão do modelo.
+
+    `prediction` é um `ecosort.ml.classifier.Prediction`. As probabilidades vão
+    como texto JSON, no mesmo formato da inferência batch.
+    """
+    classified = dict(event)
+    classified["predicted_class"] = prediction.predicted_class
+    classified["confidence"] = round(prediction.confidence, 6)
+    classified["class_probabilities"] = json.dumps(prediction.probabilities, sort_keys=True)
+    classified["model_version"] = model_version
+    classified["classified_at"] = now.isoformat()
+    return classified
+
+
+def failed_event(event: dict, error: str, model_version: str, now: datetime) -> dict:
+    """Registro para a fila de erros (dead-letter): o evento original e o motivo."""
+    return {"event": event, "error": error, "model_version": model_version, "failed_at": now.isoformat()}
 
 
 def event_key(event: dict) -> bytes:

@@ -23,8 +23,9 @@ from ecosort import dataset  # noqa: E402
 from ecosort.contract import SILVER_COLUMNS, SIMULATED_MODEL_VERSION  # noqa: E402
 from ecosort.ingestion import batch_ingestion as bi  # noqa: E402
 from ecosort.ingestion.kafka_consumer import bronze_frame  # noqa: E402
+from ecosort.ml.classifier import Prediction  # noqa: E402
 from ecosort.processing.spark_jobs import SILVER_TYPES, build_silver_frame, deduplicate, to_silver  # noqa: E402
-from ecosort.streaming.events import InventoryItem, simulate_camera_event, to_bronze_record  # noqa: E402
+from ecosort.streaming.events import InventoryItem, apply_prediction, simulate_camera_event, to_bronze_record  # noqa: E402
 
 pytestmark = pytest.mark.pesado
 
@@ -67,10 +68,15 @@ def sem_storage(monkeypatch):
 
 
 def _eventos(n: int, seed: int = 0) -> list[dict]:
+    """Eventos já classificados (acerto: previsto = plastic), como o gravador da Bronze recebe."""
     rng = random.Random(seed)
     item = InventoryItem("plastic", "garbage-dataset/plastic/p1.jpg")
+    pred = Prediction("plastic", 0.9, {"plastic": 0.9, "glass": 0.1})
     return [
-        to_bronze_record(simulate_camera_event(item, rng, T1), topic="residuos-eventos", partition=0, offset=i, ingested_at=T1)
+        to_bronze_record(
+            apply_prediction(simulate_camera_event(item, rng, T1), pred, "teste-v1", T1),
+            topic="residuos-classificados", partition=0, offset=i, ingested_at=T1,
+        )
         for i in range(n)
     ]
 
@@ -111,9 +117,24 @@ def test_streaming_segue_o_contrato(spark, tmp_path):
     row = silver.collect()[0]
     assert row["record_id"] == row["event_id"]
     assert row["true_class"] == row["predicted_class"] == "plastic"
-    assert row["model_version"] == SIMULATED_MODEL_VERSION
+    assert row["model_version"] == "teste-v1"
     assert row["is_correct"] is True
-    assert 0.72 <= row["confidence"] <= 0.99
+    assert row["confidence"] == 0.9
+    assert row["class_probabilities"] is not None
+
+
+def test_previsao_simulada_antiga_e_descartada_na_silver(spark, tmp_path):
+    # Eventos gravados antes da etapa 6b traziam uma previsão sorteada.
+    # O evento continua na Silver; a previsão falsa não.
+    eventos = _eventos(2)
+    eventos[0].update(model_version=SIMULATED_MODEL_VERSION, class_probabilities=None, confidence=0.8)
+
+    rows = {r["model_version"]: r for r in to_silver(_stream_df(spark, tmp_path, eventos), "streaming").collect()}
+
+    antigo, novo = rows[None], rows["teste-v1"]
+    assert antigo["true_class"] == "plastic"
+    assert antigo["predicted_class"] is None and antigo["confidence"] is None and antigo["is_correct"] is None
+    assert novo["predicted_class"] == "plastic" and novo["is_correct"] is True
 
 
 def test_is_correct_detecta_erro_de_classificacao(spark, tmp_path):

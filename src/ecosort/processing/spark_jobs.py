@@ -17,7 +17,7 @@ from pyspark.sql import functions as F
 
 from ecosort.class_map import ALIASES
 from ecosort.config import Settings, get_settings
-from ecosort.contract import SILVER_COLUMNS
+from ecosort.contract import SILVER_COLUMNS, SIMULATED_MODEL_VERSION
 from ecosort.ml.classifier import read_release
 
 # Tipo de cada coluna do contrato da Silver (ecosort.contract.SILVER_COLUMNS).
@@ -98,6 +98,13 @@ def to_silver(df: DataFrame, source_type: str) -> DataFrame:
     for col_name in _BRONZE_COLUMNS:
         if col_name not in df.columns:
             df = df.withColumn(col_name, F.lit(None).cast("string"))
+
+    # Até a etapa 6a, o streaming publicava uma previsão sorteada (simulacao-v0).
+    # Eventos antigos com ela ainda estão na Bronze: o evento é real, a previsão
+    # não. A Silver mantém o evento e descarta a previsão.
+    simulated = F.coalesce(F.col("model_version") == F.lit(SIMULATED_MODEL_VERSION), F.lit(False))
+    for col_name in ("predicted_class", "confidence", "class_probabilities", "model_version"):
+        df = df.withColumn(col_name, F.when(simulated, F.lit(None)).otherwise(F.col(col_name)))
 
     df = (
         df.withColumn("source_type", F.coalesce(F.col("source_type"), F.lit(source_type)))

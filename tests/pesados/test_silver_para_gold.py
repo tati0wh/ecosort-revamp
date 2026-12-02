@@ -22,9 +22,10 @@ from pyspark.sql import SparkSession  # noqa: E402
 
 from ecosort.ingestion import batch_ingestion as bi  # noqa: E402
 from ecosort.ingestion.kafka_consumer import bronze_frame  # noqa: E402
+from ecosort.ml.classifier import Prediction  # noqa: E402
 from ecosort.processing.spark_jobs import build_silver_frame  # noqa: E402
 from ecosort.quality.validate_silver import run_expectations  # noqa: E402
-from ecosort.streaming.events import InventoryItem, simulate_camera_event, to_bronze_record  # noqa: E402
+from ecosort.streaming.events import InventoryItem, apply_prediction, simulate_camera_event, to_bronze_record  # noqa: E402
 from ecosort.transformation.build_gold import DBT_PROJECT_DIR  # noqa: E402
 
 pytestmark = pytest.mark.pesado
@@ -66,6 +67,7 @@ def silver_dir(spark, settings, tmp_path, make_image):
     eventos = []
     for i, classe in enumerate(["glass", "glass", "trash", "plastic"]):
         event = simulate_camera_event(InventoryItem(classe, f"garbage-dataset/{classe}/x{i}.jpg"), rng, T1)
+        event = apply_prediction(event, Prediction(classe, 0.9, {classe: 0.9}), "teste-v1", T1)
         eventos.append(to_bronze_record(event, topic="t", partition=0, offset=i, ingested_at=T1))
     eventos[3]["predicted_class"] = "glass"  # um erro de classificação
     stream_df = _stream_df(spark, tmp_path, eventos)

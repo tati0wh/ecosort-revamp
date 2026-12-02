@@ -19,7 +19,9 @@ import uuid
 SOURCE_TYPES = ("batch", "streaming")
 SPLITS = ("train", "val", "test")
 
-# Versão usada enquanto a classificação é simulada (até a etapa 6).
+# Versão que marcava a previsão sorteada do streaming até a etapa 6a. Desde a
+# 6b o streaming é classificado pelo modelo; eventos antigos com esta versão
+# ainda podem estar na Bronze, e a Silver descarta a previsão deles.
 SIMULATED_MODEL_VERSION = "simulacao-v0"
 
 # Colunas da Silver, na ordem em que são gravadas.
