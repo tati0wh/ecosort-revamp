@@ -8,6 +8,7 @@ from pathlib import Path
 import duckdb
 
 from ecosort.config import Settings, get_settings
+from ecosort.quality.model_alerts import quality_alerts
 from ecosort.storage import ensure_buckets, upload_directory
 
 # src/ecosort/transformation/build_gold.py -> raiz do projeto (no Docker: /app).
@@ -18,6 +19,11 @@ GOLD_MODELS = [
     "fct_taxa_reciclabilidade",
     "fct_volume_por_turno",
     "fct_serie_temporal",
+    # Etapa 7: qualidade do modelo e revisão humana.
+    "fct_fila_revisao",
+    "fct_qualidade_modelo",
+    "fct_matriz_confusao",
+    "fct_monitoramento_diario",
 ]
 
 
@@ -56,7 +62,15 @@ def run_dbt_gold(settings: Settings | None = None) -> dict:
 
     upload_directory(settings.minio_bucket_gold, "parquet", export_dir, settings)
     print(f"[dbt] Gold exportada para {export_dir} e DuckDB em {settings.duckdb_path}")
-    return {"duckdb_path": str(settings.duckdb_path), "gold_parquet_dir": str(export_dir), "models": GOLD_MODELS}
+    alerts = quality_alerts(DBT_PROJECT_DIR / "target" / "run_results.json")
+    for alert in alerts:
+        print(f"[qualidade] ATENÇÃO, alerta do modelo: {alert}")
+    return {
+        "duckdb_path": str(settings.duckdb_path),
+        "gold_parquet_dir": str(export_dir),
+        "models": GOLD_MODELS,
+        "alertas": alerts,
+    }
 
 
 if __name__ == "__main__":

@@ -27,7 +27,7 @@
 | 4 | Preparação do dataset para ML: deduplicação e split determinístico | ✅ concluída |
 | 5 | Treino do modelo (Kaggle Notebooks) e exportação para ONNX | ✅ concluída |
 | 6 | Modelo dentro do pipeline (6a batch, 6b streaming) | ✅ concluída |
-| 7 | Qualidade do modelo como qualidade de dados + revisão humana | ⏳ |
+| 7 | Qualidade do modelo como qualidade de dados + revisão humana | ✅ concluída |
 | 8 | Fundação na AWS com Terraform (orçamento, S3, IAM) | ⏳ |
 | 9 | Armazenamento local → Amazon S3 | ⏳ |
 | 10 | Fechamento: arquitetura, custos e aprendizados | ⏳ |
@@ -228,6 +228,49 @@ câmeras ──► residuos-eventos ──► classificador ──► residuos-c
 **Conferência no pipeline real:** na primeira execução, os 100 eventos do streaming (75 antigos reclassificados e 25 novos) saíram com previsão do modelo, e a acurácia deu 100%. Com um modelo de 95,9%, acertar 100 de 100 tem chance de cerca de 1,5%, então o resultado foi investigado em vez de comemorado. Cada foto das câmeras também passou pelo batch, então dá para comparar as duas previsões da mesma foto (96 fotos distintas): **0 previsões diferentes e diferença máxima de confiança de 0,0000005** (só o arredondamento para 6 casas). O batch também acerta 100% nessas mesmas fotos: o sorteio das câmeras caiu em fotos fáceis, não é bug. Batch e streaming dão o mesmo resultado para a mesma entrada.
 
 **Testes:** 8 de unidade com o modelo minúsculo e o broker falso, e um de integração no CI contra um Redpanda de verdade: 9 eventos das câmeras viram 9 eventos classificados na Bronze, uma foto inexistente vai para a fila de erros, e rodar o classificador de novo não reclassifica nada.
+
+### Etapa 7 — Qualidade do modelo como qualidade de dados
+
+**O que mudou:** o pipeline classificava, mas ninguém agia sobre a confiança. Agora cada previsão passa por regras de revisão humana, e a Gold ganhou quatro tabelas sobre o modelo, com alertas no dbt.
+
+| Tabela | Para quê |
+|---|---|
+| `fct_fila_revisao` | O que precisa de alguém olhando, por prioridade: possível bateria primeiro, depois confiança baixa. Sem a classe real, porque quem revisa não a conhece. |
+| `fct_qualidade_modelo` | Acurácia, taxa de revisão, acurácia do que passou sem revisão e os dois tipos de erro de reciclagem, no conjunto de teste, por versão do modelo e por origem (batch e streaming). |
+| `fct_matriz_confusao` | Quantas vezes cada classe real foi prevista como cada classe. |
+| `fct_monitoramento_diario` | Confiança média e taxa de revisão por dia: se mudam sem troca de modelo, os dados mudaram (*drift*). |
+
+**As regras de revisão** (seed `parametros_revisao.csv`):
+1. **Confiança abaixo de 0,80 vai para revisão.** Vem da análise da etapa 5: cerca de 88% das previsões seguem direto, com 99,3% de acerto.
+2. **P(bateria) ≥ 0,05 vai para revisão, mesmo quando a classe prevista é outra.** É a regra que exigiu guardar a probabilidade de cada classe na etapa 6a.
+
+**Como o 0,05 foi escolhido, com dados e sem olhar só para o teste:**
+- No teste, o modelo errou 3 baterias. Duas tinham confiança baixa, e a regra 1 já as pega. A terceira (prevista como lixo comum, confiança 0,868) passaria direto, e tinha P(bateria) = 0,1175.
+- O limiar 0,10 pegaria essa bateria com só 1 revisão extra, mas seria um número ajustado à única foto que ele precisa pegar, colado nela. É o mesmo erro que a etapa 5 evitou: a validação escolhe, o teste confirma.
+- Na validação, as 5 baterias erradas tinham confiança baixa (todas pegas pela regra 1). Juntando teste e validação, a P(bateria) das 8 baterias erradas vai de 0,066 a 0,39. Com 0,10, duas ficariam abaixo; com 0,05, todas ficam acima, com folga.
+- O custo do 0,05: 9 revisões extras em 1.864 fotos no teste, 6 na validação (cerca de 0,5%). Os custos dos erros são muito desiguais: bateria no lixo comum é risco de incêndio; uma revisão a mais são alguns segundos de alguém.
+
+**Decisões**
+- **Regra de negócio em seed, patamar de alerta em variável.** Os limiares de revisão decidem para onde vai cada item: são regra de negócio, ficam numa seed (versionada, visível no banco e com testes), como as classes da etapa 3. Os patamares de alerta (acurácia mínima de 0,90; acurácia do que passa sem revisão de 0,98; amostra mínima de 100) são configuração do monitoramento e ficam em `vars` do dbt.
+- **Alerta, não bloqueio.** Os três testes de qualidade do modelo são `warn`: os dados estão certos, quem piorou foi o modelo, e parar o pipeline deixaria o dashboard desatualizado sem resolver nada. Como um `warn` some fácil no meio do log do dbt, o pipeline lê o `run_results.json` e repete os alertas no fim (`[qualidade] ATENÇÃO, alerta do modelo: ...`).
+- **Amostra mínima.** Com poucas previsões, a acurácia oscila por acaso; os alertas de acurácia só valem a partir de 100 previsões. O alerta de bateria sem revisão não tem mínimo: uma só já é grave.
+- **Batch e streaming medidos separadamente.** Se o caminho do streaming quebrar, a acurácia dele cai sozinha, e a separação mostra onde.
+- **`int_residuos_classificados` virou tabela.** Como view, guardava o caminho da Silver de dentro do container e não funcionava no DBeaver (o problema encontrado na etapa 6a).
+- **Fica para depois:** a revisão em tempo real no streaming (um tópico `residuos-revisao` para o operador da esteira) e a volta da resposta de quem revisou como rótulo para retreinar o modelo. As duas exigiriam implementar a mesma regra também em Python; hoje ela existe num lugar só.
+
+**Resultado no pipeline real** (`fct_qualidade_modelo`, conjunto de teste):
+
+| Origem | Previsões | Acurácia | Taxa de revisão | Acurácia sem revisão | Erros sem revisão | Baterias sem revisão |
+|---|---|---|---|---|---|---|
+| batch | 1.864 | 0,9598 | 12,0% | 99,33% | 11 | **0** |
+| streaming | 100 | 1,000 | 10,0% | 100% | 0 | 0 |
+
+- A acurácia do que passa sem revisão (99,33%) é a que a análise da etapa 5 projetou (99,3%), e a bateria que escapava agora vai para a fila.
+- **Diferença de uma foto em relação ao Kaggle:** lá foram 1.788 acertos em 1.864 (0,9592); no pipeline, 1.789 (0,9598). Uma foto que estava no limite entre duas classes mudou de lado. O treino avaliou em GPU e o pipeline roda em CPU, com outra versão do Pillow: diferenças mínimas nas contas bastam para virar uma foto empatada. Na etapa 6a isso foi descrito como "a mesma acurácia"; o correto é "a mesma, a menos de 1 foto em 1.864".
+- **A fila tem 566 itens em 12.384 previsões (4,6%)**: 424 por confiança baixa e 142 por possível bateria. Eu esperava perto de 12%, a taxa do teste, e errei: 70% do dataset são fotos de treino, que o modelo já viu e classifica com confiança alta. A taxa que serve para dimensionar a equipe de revisão é a do conjunto de teste (12%), não a da fila inteira. Medir no lugar errado daria uma estimativa 2,6 vezes menor.
+- Dos 125 eventos de streaming, 25 são de antes da etapa 6a, sem a coluna `split`; ficam fora das métricas de teste.
+
+**Testes:** o teste de ponta a ponta monta um caso para cada regra (acerto confiante, confiança baixa, possível bateria, erro confiante e uma bateria errada que escapa) e confere a fila, as métricas e quais alertas disparam. Mudar o limiar na seed de 0,05 para 0,20 faz o teste falhar. E foi um desses testes que pegou um erro meu: os arquivos dos alertas estavam numa pasta que o dbt não lê, e eles nunca rodariam.
 
 ---
 

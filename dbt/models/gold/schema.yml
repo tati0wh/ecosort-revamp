@@ -40,6 +40,19 @@ models:
           - not_null:
               config:
                 where: "predicted_class is not null"
+      - name: p_bateria
+        description: "Probabilidade de bateria segundo o modelo, mesmo quando a classe prevista é outra."
+        tests: [entre_0_e_1]
+      - name: precisa_revisao
+        description: "Se a previsão vai para revisão humana (seed parametros_revisao). Nulo sem previsão."
+        tests:
+          - not_null:
+              config:
+                where: "predicted_class is not null"
+      - name: revisao_motivo
+        tests:
+          - accepted_values:
+              values: [possivel_bateria, confianca_baixa]
 
   - name: fct_residuos_por_classe
     description: "Total de resíduos por classe real, reciclabilidade e destino."
@@ -60,3 +73,30 @@ models:
 
   - name: fct_serie_temporal
     description: "Série temporal de eventos por hora."
+
+  - name: fct_fila_revisao
+    description: "Fila de revisão humana, por prioridade (possível bateria primeiro)."
+    columns:
+      - name: record_id
+        tests: [unique, not_null]
+      - name: revisao_motivo
+        tests:
+          - not_null
+          - accepted_values:
+              values: [possivel_bateria, confianca_baixa]
+
+  - name: fct_qualidade_modelo
+    description: "Métricas do modelo no conjunto de teste, por versão e por origem."
+    columns:
+      - name: model_version
+        tests: [not_null]
+      - name: acuracia
+        tests: [not_null, entre_0_e_1]
+      - name: taxa_revisao
+        tests: [entre_0_e_1]
+
+  - name: fct_matriz_confusao
+    description: "Matriz de confusão no conjunto de teste."
+
+  - name: fct_monitoramento_diario
+    description: "Confiança média e taxa de revisão por dia: sinal de mudança nos dados (drift)."

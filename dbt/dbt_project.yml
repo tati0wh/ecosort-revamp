@@ -17,6 +17,12 @@ vars:
   # Onde o Spark grava a Silver em Parquet. O pipeline passa o caminho real
   # (--vars); os testes apontam para uma Silver de exemplo.
   silver_path: "/data/lakehouse/silver/parquet/residuos"
+  # Monitoramento do modelo (etapa 7). São patamares de alerta, não regras de
+  # negócio: abaixo deles, os testes de qualidade do modelo avisam (warn).
+  # As regras de revisão (para onde vai cada item) estão na seed parametros_revisao.
+  acuracia_minima: 0.90            # acurácia no conjunto de teste
+  acuracia_automatica_minima: 0.98 # acurácia só das previsões aceitas sem revisão
+  amostra_minima: 100              # com menos previsões que isso, não há alerta (ruído)
 
 seeds:
   ecosort_dbt:
@@ -26,10 +32,19 @@ seeds:
         nome_exibicao: varchar
         reciclavel: boolean
         destino: varchar
+    parametros_revisao:
+      +column_types:
+        parametro: varchar
+        valor: double
+        descricao: varchar
 
 models:
   ecosort_dbt:
     intermediate:
       +materialized: view
+      # Tabela, e não view: a view guardaria o caminho da Silver de dentro do
+      # container (/data/...), e não funcionaria fora dele (DBeaver, Metabase).
+      int_residuos_classificados:
+        +materialized: table
     gold:
       +materialized: table

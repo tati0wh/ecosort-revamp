@@ -16,3 +16,19 @@ seeds:
           - not_null
           - accepted_values:
               values: [coleta_seletiva, logistica_reversa, compostagem, reuso_doacao, aterro]
+
+  - name: parametros_revisao
+    description: >
+      Regras de revisão humana (etapa 7). Mudar um limiar é mudar uma linha
+      deste arquivo, e a mudança aparece num diff.
+    columns:
+      - name: parametro
+        tests:
+          - unique
+          - not_null
+          - accepted_values:
+              values: [limiar_confianca, limiar_p_bateria]
+      - name: valor
+        tests:
+          - not_null
+          - entre_0_e_1

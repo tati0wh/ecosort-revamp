@@ -1,0 +1,3 @@
+parametro,valor,descricao
+limiar_confianca,0.80,"Previsões com confiança abaixo disso vão para revisão humana."
+limiar_p_bateria,0.05,"Se o modelo previu outra classe mas a probabilidade de bateria passa disso, vai para revisão (bateria no lugar errado é o erro mais grave)."
