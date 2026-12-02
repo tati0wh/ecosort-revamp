@@ -21,3 +21,13 @@ logs/
 !tests/fixtures/*.onnx
 modelo.zip
 .vscode/
+
+# Terraform: estado e variáveis locais nunca vão para o Git.
+# O estado descreve a infraestrutura real (ids, nomes, a conta); o tfvars tem o seu e-mail.
+# O .terraform.lock.hcl, que fixa as versões dos providers, VAI para o Git.
+infra/terraform/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+infra/terraform/terraform.tfvars

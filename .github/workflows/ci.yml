@@ -117,6 +117,24 @@ jobs:
         env:
           ECOSORT_TEST_KAFKA_BOOTSTRAP: localhost:9092
 
+  terraform:
+    name: Terraform (formato e validação)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "~1.17.0"
+      - name: Formato (terraform fmt)
+        run: terraform fmt -check -recursive -diff
+      - name: Baixar o provider, sem estado e sem credenciais da AWS
+        run: terraform init -backend=false -input=false
+      - name: Validação (terraform validate)
+        run: terraform validate
+
   compose:
     name: Validar docker-compose
     runs-on: ubuntu-latest

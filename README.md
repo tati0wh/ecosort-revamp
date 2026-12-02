@@ -28,7 +28,7 @@
 | 5 | Treino do modelo (Kaggle Notebooks) e exportação para ONNX | ✅ concluída |
 | 6 | Modelo dentro do pipeline (6a batch, 6b streaming) | ✅ concluída |
 | 7 | Qualidade do modelo como qualidade de dados + revisão humana | ✅ concluída |
-| 8 | Fundação na AWS com Terraform (orçamento, S3, IAM) | ⏳ |
+| 8 | Fundação na AWS com Terraform (orçamento, S3, IAM) | ✅ concluída |
 | 9 | Armazenamento local → Amazon S3 | ⏳ |
 | 10 | Fechamento: arquitetura, custos e aprendizados | ⏳ |
 
@@ -271,6 +271,42 @@ câmeras ──► residuos-eventos ──► classificador ──► residuos-c
 - Dos 125 eventos de streaming, 25 são de antes da etapa 6a, sem a coluna `split`; ficam fora das métricas de teste.
 
 **Testes:** o teste de ponta a ponta monta um caso para cada regra (acerto confiante, confiança baixa, possível bateria, erro confiante e uma bateria errada que escapa) e confere a fila, as métricas e quais alertas disparam. Mudar o limiar na seed de 0,05 para 0,20 faz o teste falhar. E foi um desses testes que pegou um erro meu: os arquivos dos alertas estavam numa pasta que o dbt não lê, e eles nunca rodariam.
+
+### Etapa 8 — Fundação na AWS com Terraform
+
+**O que mudou:** a infraestrutura na AWS existe como código em `infra/terraform/`. Ela tem três buckets S3 privados (bronze, silver e gold, como no SeaweedFS local), a role com permissão mínima que o pipeline vai usar na etapa 9 e um alerta de orçamento. O pipeline local continua igual: a AWS entra na etapa 9, ligada por configuração.
+
+**A conta: a experiência nova da AWS (lançada em outubro de 2026)**
+- **Plano Free:** US$ 100 de créditos, nenhuma cobrança até migrar para o plano pago. A conta fecha sozinha em 6 meses; por isso o projeto continua rodando 100% local, e a AWS é opcional. O que fica no portfólio é o código, o `terraform plan` e este README.
+- **Não existe usuário root.** A dona da conta é a identidade pessoal (AWS Builder ID), protegida com MFA (passkey e app autenticador), e o login dela é pela conta Google, que também tem verificação em duas etapas.
+- **Sem chave de acesso permanente.** O terminal se conecta com `aws login --profile ecosort`, que gera credenciais temporárias (renovadas pelo CLI, sessão de até 12 horas). Não existe `AWS_ACCESS_KEY_ID` em lugar nenhum: nada para vazar num commit.
+- **Região fixa:** contas criadas no Brasil por esse caminho ficam em `us-east-2` (Ohio).
+- **Planejei e depois corrigi:** eu tinha planejado criar um usuário IAM para o console e evitar o IAM Identity Center. A documentação da experiência nova mostrou que não há root, que usuários IAM só servem para acesso programático e que a organização é gerenciada pela AWS. O plano mudou antes de qualquer recurso ser criado. Conferir a documentação atual antes de seguir um tutorial evitou configurar coisas que nem existem nesse modelo.
+
+**Decisões no código**
+- **Um bucket por camada**, com os mesmos nomes de camada do SeaweedFS: trocar o storage na etapa 9 vira configuração. O número da conta entra no nome, porque nomes de bucket são únicos no mundo inteiro.
+- **Fechado por padrão:** bloqueio de acesso público ligado, ACLs desligadas (só políticas controlam o acesso), criptografia em repouso (SSE-S3) e uma política que nega qualquer acesso sem HTTPS.
+- **SSE-S3, e não uma chave própria no KMS:** a chave própria tem custo mensal e não muda nada para quem acessa este projeto.
+- **Versionamento com prazo:** arquivo sobrescrito ou apagado por engano pode ser recuperado por 7 dias; depois a versão antiga expira, para o custo não crescer a cada execução (a Silver é reescrita sempre). Uploads interrompidos são limpos em 1 dia.
+- **Role do pipeline com permissão mínima:** só listar os três buckets e ler, gravar e apagar arquivos neles. Nada de criar buckets, mexer em IAM ou em qualquer outro serviço. Quem assume a role usa credenciais temporárias.
+- **Alerta de orçamento antes dos créditos:** o orçamento (US$ 5 por mês) mede o custo **sem** descontar os créditos (`include_credit = false`). Com os créditos descontados, a conta mostraria US$ 0 e o alerta nunca dispararia, mesmo com os créditos acabando. Avisa com 50% do gasto real e quando a previsão do mês passa do teto.
+- **Restrições do plano Free levadas em conta:** a AWS aplica políticas automáticas aos projetos no plano Free. Elas liberam S3, IAM, STS e Budgets, mas negam roles no caminho `/managed/` e as classes de armazenamento Glacier. Por isso não há regra de ciclo de vida movendo arquivos para o Glacier.
+- **Estado local, fora do Git:** o `terraform.tfstate` descreve a infraestrutura real (ids, nomes, a conta) e fica só na máquina, ignorado pelo Git, assim como o `terraform.tfvars` (que tem o e-mail dos alertas). Com uma pessoa só, um estado remoto no S3 (com trava no DynamoDB) seria complexidade sem ganho; numa equipe, é o primeiro passo.
+- **Versões fixadas:** Terraform `>= 1.17, < 2.0` e provider AWS `~> 6.60` (instalado: 6.74.0). O `.terraform.lock.hcl` vai para o Git. Eu esperava ter de gerar as assinaturas de cada plataforma (`terraform providers lock`), para o CI (Linux) aceitar um arquivo criado no Windows. Mas o comando esgotou o disco: cada plataforma do provider ocupa centenas de MB. E nem era preciso, porque o `terraform init` já grava as assinaturas `zh:` do registro oficial, que cobrem todas as plataformas (16 no arquivo).
+- **CI sem credenciais:** um job roda `terraform fmt -check` e `terraform validate` a cada push, sem acesso à AWS. Quem aplica mudanças é uma pessoa, depois de ler o `terraform plan`.
+
+**Resultado:** o `terraform plan` mostrou `24 to add, 0 to change, 0 to destroy`: 7 peças por bucket × 3 buckets, mais a role, a política da role e o orçamento. O plano foi lido e conferido antes do `apply`, que criou as 24 peças em cerca de um minuto. Rodar o `plan` de novo depois do `apply` responde `No changes`: o código e a conta descrevem a mesma coisa.
+
+**Detalhe do Windows:** no PowerShell, `terraform plan -out=etapa8.tfplan` falha com `Too many command line arguments`, porque o PowerShell parte o argumento no ponto. A forma certa é com aspas: `terraform plan "-out=etapa8.tfplan"`.
+
+**Como usar** (a partir de `infra/terraform/`, com `aws login --profile ecosort` feito):
+```powershell
+Copy-Item terraform.tfvars.example terraform.tfvars   # e preencha o e-mail
+terraform init
+terraform plan "-out=etapa8.tfplan"                    # leia antes de aplicar
+terraform apply "etapa8.tfplan"
+```
+Para desfazer tudo: `terraform destroy`. Com arquivos nos buckets, é preciso esvaziá-los antes, ou aplicar com `force_destroy_buckets = true`.
 
 ---
 
