@@ -225,6 +225,8 @@ câmeras ──► residuos-eventos ──► classificador ──► residuos-c
 
 **Bug evitado antes de acontecer:** no modo do pipeline, o classificador e o gravador param quando o tópico fica alguns segundos sem mensagens. Num broker de verdade, entrar no grupo e receber as partições (*rebalance*) leva alguns segundos; se a contagem começasse no segundo zero, eles desistiriam antes da primeira mensagem. Com o broker falso dos testes isso nunca aparece. Agora há um tempo de partida (10 s) antes de contar a ociosidade, e um teste com um consumidor "lento" garante isso.
 
+**Conferência no pipeline real:** na primeira execução, os 100 eventos do streaming (75 antigos reclassificados e 25 novos) saíram com previsão do modelo, e a acurácia deu 100%. Com um modelo de 95,9%, acertar 100 de 100 tem chance de cerca de 1,5%, então o resultado foi investigado em vez de comemorado. Cada foto das câmeras também passou pelo batch, então dá para comparar as duas previsões da mesma foto (96 fotos distintas): **0 previsões diferentes e diferença máxima de confiança de 0,0000005** (só o arredondamento para 6 casas). O batch também acerta 100% nessas mesmas fotos: o sorteio das câmeras caiu em fotos fáceis, não é bug. Batch e streaming dão o mesmo resultado para a mesma entrada.
+
 **Testes:** 8 de unidade com o modelo minúsculo e o broker falso, e um de integração no CI contra um Redpanda de verdade: 9 eventos das câmeras viram 9 eventos classificados na Bronze, uma foto inexistente vai para a fila de erros, e rodar o classificador de novo não reclassifica nada.
 
 ---
