@@ -84,3 +84,29 @@ def test_limite_por_classe(settings, tmp_path, make_image):
     planned = bi.plan_batch(root, limitado, "batch_1", T1)
 
     assert sorted(p.record["true_class"] for p in planned) == ["battery", "plastic"]
+
+
+def test_split_vem_do_manifesto(settings, tmp_path, make_image):
+    root = _dataset(tmp_path / "ds", make_image)
+    splits = {"garbage-dataset/plastic/p1.jpg": "train", "garbage-dataset/batteries/b1.png": "test"}
+
+    records = {p.record["image_path"]: p.record for p in bi.plan_batch(root, settings, "batch_1", T1, splits)}
+
+    assert records["garbage-dataset/plastic/p1.jpg"]["split"] == "train"
+    assert records["garbage-dataset/batteries/b1.png"]["split"] == "test"
+    assert records["garbage-dataset/plastic/p2.jpg"]["split"] is None  # fora do manifesto
+
+
+def test_load_splits_le_o_manifesto(settings, tmp_path):
+    from dataclasses import replace
+
+    manifesto = tmp_path / "m.csv"
+    manifesto.write_text(
+        "image_path,image_id,true_class,content_sha256,width,height,status,split,duplicate_of\n"
+        "a/1.jpg,i1,plastic,h1,8,8,ok,val,\n"
+        "a/2.jpg,i2,plastic,h1,8,8,duplicada,,a/1.jpg\n",
+        encoding="utf-8",
+    )
+
+    assert bi.load_splits(replace(settings, split_manifest_path=manifesto)) == {"a/1.jpg": "val"}
+    assert bi.load_splits(replace(settings, split_manifest_path=tmp_path / "nao-existe.csv")) == {}

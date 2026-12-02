@@ -37,6 +37,7 @@ def settings(tmp_path: Path) -> Settings:
         duckdb_path=tmp_path / "duckdb" / "ecosort.duckdb",
         kaggle_dataset_dir=tmp_path / "raw" / "garbage-classification-v2",
         allow_sample_data=False,
+        model_cache_dir=tmp_path / "models",
     )
 
 
@@ -48,3 +49,32 @@ def no_kaggle_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(Path, "home", lambda: fake_home)
     monkeypatch.delenv("KAGGLE_USERNAME", raising=False)
     monkeypatch.delenv("KAGGLE_KEY", raising=False)
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+TINY_MODEL = FIXTURES / "classificador_minusculo.onnx"
+TINY_MODEL_SHA256 = "e74371294059f4eeab19a84856a90c1a9f645ede1cd009ff3e1c332454a4e4c8"
+
+
+@pytest.fixture
+def tiny_release(tmp_path):
+    """release.json apontando para o modelo minúsculo (URL file://, sem internet)."""
+    import json
+    import shutil
+
+    folder = tmp_path / "release"
+    folder.mkdir()
+    shutil.copy(Path(__file__).resolve().parents[1] / "ml" / "modelo" / "labels.json", folder / "labels.json")
+    release = folder / "release.json"
+    release.write_text(
+        json.dumps(
+            {
+                "model_version": "minusculo-v1",
+                "url": TINY_MODEL.resolve().as_uri(),
+                "sha256": TINY_MODEL_SHA256,
+                "labels": "labels.json",
+            }
+        ),
+        encoding="utf-8",
+    )
+    return release

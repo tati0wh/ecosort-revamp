@@ -5,3 +5,5 @@ ruff==0.17.6
 Pillow==10.4.0
 # Cliente do broker: os testes de unidade usam objetos falsos, mas importam o modulo de transporte.
 confluent-kafka==2.16.2
+# Classificador (o modelo de teste é um .onnx minúsculo em tests/fixtures).
+onnxruntime==1.32.0

@@ -37,7 +37,7 @@ def test_evento_tem_o_contrato_esperado():
     event = events.simulate_camera_event(ITEM, random.Random(42), AGORA)
 
     assert set(event) == {
-        "event_id", "camera_id", "timestamp", "image_path", "image_id", "true_class", "predicted_class",
+        "event_id", "camera_id", "timestamp", "image_path", "image_id", "true_class", "split", "predicted_class",
         "confidence", "model_version", "route_id", "turno_simulado", "source_type",
     }
     assert event["timestamp"] == "2026-11-26T12:00:00+00:00"
@@ -115,9 +115,10 @@ def test_inventario_filtrado_pelo_split(tmp_path, make_image):
     for nome in ["a.jpg", "b.jpg", "c.jpg"]:
         make_image(tmp_path / "plastic" / nome)
 
-    inventory = events.build_inventory(tmp_path, allowed_paths={"plastic/b.jpg"})
+    inventory = events.build_inventory(tmp_path, allowed_paths={"plastic/b.jpg"}, split_label="test")
 
     assert [i.image_path for i in inventory] == ["plastic/b.jpg"]
+    assert inventory[0].split == "test"
 
 
 def test_filtro_que_nao_bate_com_o_dataset_e_ignorado(tmp_path, make_image, capsys):

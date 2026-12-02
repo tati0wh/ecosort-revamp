@@ -13,3 +13,4 @@ prefect==2.20.20
 python-dotenv==1.0.1
 rich==13.7.1
 Pillow==10.4.0
+onnxruntime==1.32.0

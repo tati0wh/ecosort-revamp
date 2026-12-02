@@ -8,6 +8,7 @@ from ecosort.config import get_settings
 from ecosort.ingestion.batch_ingestion import run_batch_ingestion
 from ecosort.ingestion.kafka_consumer import consume_events
 from ecosort.ingestion.kafka_producer import produce_events
+from ecosort.ml.inference import classify_batch
 from ecosort.processing.spark_jobs import build_silver_candidate, promote_candidate_to_silver
 from ecosort.quality.validate_silver import validate_silver_candidate
 from ecosort.storage import ensure_buckets
@@ -22,6 +23,12 @@ def prepare_storage_task() -> None:
 @task(retries=2, retry_delay_seconds=10)
 def batch_ingestion_task() -> dict:
     return run_batch_ingestion(get_settings())
+
+
+@task(retries=1, retry_delay_seconds=10)
+def classify_batch_task() -> dict:
+    # Só classifica imagens sem previsão da versão atual do modelo.
+    return classify_batch(get_settings())
 
 
 @task(retries=1, retry_delay_seconds=5)
@@ -69,6 +76,7 @@ def ecosort_pipeline() -> dict:
 
     prepare_storage_task()
     batch_info = batch_ingestion_task()
+    inference_info = classify_batch_task()
     stream_info = kafka_simulation_task()
     candidate_info = spark_candidate_task()
     quality_info = quality_gate_task()
@@ -77,6 +85,7 @@ def ecosort_pipeline() -> dict:
 
     result = {
         "batch": batch_info,
+        "inference": inference_info,
         "streaming": stream_info,
         "candidate": candidate_info,
         "quality": quality_info,

@@ -29,22 +29,48 @@ def _count_images(root: Path) -> int:
     return sum(1 for p in root.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
 
 
+# O dataset do Kaggle traz as mesmas fotos em três versões: original/,
+# standardized_256/ e standardized_384/. O manifesto (ml/split_manifest.csv) e o
+# modelo usam standardized_384; a escolha é explícita para não depender da ordem
+# em que o sistema de arquivos lista as pastas.
+DATASET_VARIANT = "standardized_384"
+
+
+def _search_root(dataset_dir: Path, variant: str | None) -> Path:
+    if variant and (dataset_dir / variant).is_dir():
+        return dataset_dir / variant
+    return dataset_dir
+
+
 def _candidate_dataset_dirs(root: Path) -> Iterable[Path]:
     if not root.exists():
         return []
-    candidates = [root]
-    candidates.extend([p for p in root.rglob("*") if p.is_dir()])
-    return candidates
+    return [root, *sorted(p for p in root.rglob("*") if p.is_dir())]
 
 
-def find_class_directories(dataset_dir: Path) -> Dict[str, Path]:
-    found: Dict[str, Path] = {}
-    for candidate in _candidate_dataset_dirs(dataset_dir):
+def find_class_directories(dataset_dir: Path, variant: str | None = DATASET_VARIANT) -> Dict[str, Path]:
+    """Mapeia cada classe para a sua pasta de imagens.
+
+    Se ``dataset_dir/variant`` existir, só ela é considerada. Se uma classe
+    aparecer em mais de uma pasta, falha: escolher uma em silêncio faria o
+    pipeline ler imagens diferentes das do manifesto sem erro nenhum.
+    """
+    found: Dict[str, list[Path]] = {}
+    for candidate in _candidate_dataset_dirs(_search_root(dataset_dir, variant)):
         normalized = normalize_class(candidate.name)
         if normalized in EXPECTED_CLASSES:
             if any(p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES for p in candidate.rglob("*")):
-                found[normalized] = candidate
-    return found
+                found.setdefault(normalized, []).append(candidate)
+    ambiguous = {c: dirs for c, dirs in found.items() if len(dirs) > 1}
+    if ambiguous:
+        detalhes = "; ".join(f"{c}: {', '.join(str(d) for d in dirs)}" for c, dirs in sorted(ambiguous.items()))
+        raise ValueError(f"Classe encontrada em mais de uma pasta ({detalhes}). Ajuste DATASET_VARIANT ou a pasta do dataset.")
+    return {c: dirs[0] for c, dirs in found.items()}
+
+
+def count_dataset_images(dataset_dir: Path) -> int:
+    """Conta só as imagens que o pipeline vai usar (as das pastas de classe)."""
+    return sum(_count_images(d) for d in find_class_directories(dataset_dir).values())
 
 
 def create_sample_dataset(settings: Settings | None = None, images_per_class: int = 5) -> Path:
@@ -83,9 +109,9 @@ def download_kaggle_dataset(settings: Settings | None = None) -> Path:
         shutil.rmtree(target)
         target.mkdir(parents=True, exist_ok=True)
 
-    existing = _count_images(target)
-    if existing > 0 and find_class_directories(target):
-        print(f"[dataset] Dataset já encontrado em {target} com {existing} imagens.")
+    existing = count_dataset_images(target)
+    if existing > 0:
+        print(f"[dataset] Dataset já encontrado em {_search_root(target, DATASET_VARIANT)} com {existing} imagens.")
         return target
 
     if _has_kaggle_credentials():
@@ -103,7 +129,7 @@ def download_kaggle_dataset(settings: Settings | None = None) -> Path:
             ],
             check=True,
         )
-        found = _count_images(target)
+        found = count_dataset_images(target)
         if found == 0:
             raise RuntimeError(f"Download Kaggle concluído, mas nenhuma imagem foi encontrada em {target}.")
         print(f"[dataset] Download concluído com {found} imagens.")

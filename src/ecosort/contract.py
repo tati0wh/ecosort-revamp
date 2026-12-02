@@ -17,6 +17,7 @@ import hashlib
 import uuid
 
 SOURCE_TYPES = ("batch", "streaming")
+SPLITS = ("train", "val", "test")
 
 # Versão usada enquanto a classificação é simulada (até a etapa 6).
 SIMULATED_MODEL_VERSION = "simulacao-v0"
@@ -28,8 +29,10 @@ SILVER_COLUMNS: dict[str, str] = {
     "event_id": "Id do evento de câmera (só streaming).",
     "source_type": "Origem: batch ou streaming.",
     "true_class": "Classe real do resíduo (gabarito), normalizada.",
+    "split": "train, val ou test (ml/split_manifest.csv). Métricas do modelo só valem no test.",
     "predicted_class": "Classe prevista pelo classificador, normalizada. Nula se não houve classificação.",
     "confidence": "Confiança da previsão, entre 0 e 1. Nula se não houve classificação.",
+    "class_probabilities": "JSON com a probabilidade de cada classe (soma 1). Nulo se não houve classificação.",
     "model_version": "Versão do classificador que fez a previsão. Nula se não houve classificação.",
     "is_correct": "predicted_class == true_class. Nulo se não houve classificação.",
     "camera_id": "Câmera que fotografou (só streaming).",

@@ -18,6 +18,7 @@ from pyspark.sql import functions as F
 from ecosort.class_map import ALIASES
 from ecosort.config import Settings, get_settings
 from ecosort.contract import SILVER_COLUMNS
+from ecosort.ml.classifier import read_release
 
 # Tipo de cada coluna do contrato da Silver (ecosort.contract.SILVER_COLUMNS).
 SILVER_TYPES: dict[str, str] = {
@@ -26,8 +27,10 @@ SILVER_TYPES: dict[str, str] = {
     "event_id": "string",
     "source_type": "string",
     "true_class": "string",
+    "split": "string",
     "predicted_class": "string",
     "confidence": "double",
+    "class_probabilities": "string",
     "model_version": "string",
     "is_correct": "boolean",
     "camera_id": "string",
@@ -65,8 +68,16 @@ def create_spark(settings: Settings | None = None, app_name: str = "EcoSort") ->
 
 
 def _read_if_exists(spark: SparkSession, path: Path) -> DataFrame | None:
+    """Lê todos os Parquet de uma pasta da Bronze.
+
+    - recursiveFileLookup: lê as subpastas sem tratá-las como partições. Antes,
+      a pasta `batch_id=...` virava uma coluna `batch_id` repetida (aviso
+      COLUMN_ALREADY_EXISTS), porque o Parquet já tem essa coluna.
+    - mergeSchema: junta arquivos com colunas diferentes (cargas antigas não
+      têm as colunas novas do contrato, como `split`).
+    """
     if path.exists() and any(path.rglob("*.parquet")):
-        return spark.read.parquet(str(path))
+        return spark.read.option("recursiveFileLookup", "true").option("mergeSchema", "true").parquet(str(path))
     return None
 
 
@@ -119,10 +130,37 @@ def deduplicate(df: DataFrame) -> DataFrame:
     return df.withColumn("_rn", F.row_number().over(newest_first)).filter(F.col("_rn") == 1).drop("_rn")
 
 
-def build_silver_frame(batch_df: DataFrame | None, stream_df: DataFrame | None) -> DataFrame:
+PREDICTION_FIELDS = ["predicted_class", "confidence", "class_probabilities", "model_version"]
+
+
+def attach_predictions(batch_df: DataFrame, predictions_df: DataFrame | None, model_version: str | None) -> DataFrame:
+    """Junta ao batch as previsões da versão atual do modelo (uma por imagem, a mais recente).
+
+    Imagens sem previsão continuam na Silver com a previsão nula: o modelo
+    pode ainda não ter rodado sobre elas, e isso não deve apagar o registro.
+    """
+    if predictions_df is None or model_version is None:
+        return batch_df
+    newest_first = Window.partitionBy("image_id").orderBy(F.col("predicted_at").desc())
+    current = (
+        predictions_df.filter(F.col("model_version") == model_version)
+        .withColumn("_rn", F.row_number().over(newest_first))
+        .filter(F.col("_rn") == 1)
+        .select("image_id", *PREDICTION_FIELDS)
+    )
+    without_prediction = batch_df.drop(*[c for c in PREDICTION_FIELDS if c in batch_df.columns])
+    return without_prediction.join(current, on="image_id", how="left")
+
+
+def build_silver_frame(
+    batch_df: DataFrame | None,
+    stream_df: DataFrame | None,
+    predictions_df: DataFrame | None = None,
+    model_version: str | None = None,
+) -> DataFrame:
     frames = []
     if batch_df is not None:
-        frames.append(to_silver(batch_df, "batch"))
+        frames.append(to_silver(attach_predictions(batch_df, predictions_df, model_version), "batch"))
     if stream_df is not None:
         frames.append(to_silver(stream_df, "streaming"))
     if not frames:
@@ -139,7 +177,9 @@ def build_silver_candidate(settings: Settings | None = None) -> dict:
     try:
         batch_df = _read_if_exists(spark, settings.bronze_dir / "batch_metadata")
         stream_df = _read_if_exists(spark, settings.bronze_dir / "stream_events")
-        result = build_silver_frame(batch_df, stream_df)
+        model_version = read_release(settings.model_release_path).model_version
+        predictions_df = _read_if_exists(spark, settings.bronze_dir / "predictions" / model_version)
+        result = build_silver_frame(batch_df, stream_df, predictions_df, model_version)
 
         candidate_dir = settings.silver_dir / "_candidate" / "residuos"
         if candidate_dir.exists():

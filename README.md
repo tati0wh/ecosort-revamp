@@ -26,7 +26,7 @@
 | 3 | Contrato de dados (`true_class` × `predicted_class`) e idempotência | ✅ concluída |
 | 4 | Preparação do dataset para ML: deduplicação e split determinístico | ✅ concluída |
 | 5 | Treino do modelo (Kaggle Notebooks) e exportação para ONNX | ✅ concluída |
-| 6 | Modelo dentro do pipeline (batch e streaming) | ⏳ |
+| 6 | Modelo dentro do pipeline: 6a batch ✅, 6b streaming ⏳ | 🔄 em andamento |
 | 7 | Qualidade do modelo como qualidade de dados + revisão humana | ⏳ |
 | 8 | Fundação na AWS com Terraform (orçamento, S3, IAM) | ⏳ |
 | 9 | Armazenamento local → Amazon S3 | ⏳ |
@@ -48,6 +48,8 @@ docker compose up --build
 | Prefect UI | http://localhost:4200 |
 | Great Expectations Data Docs | http://localhost:8088 |
 | Metabase | http://localhost:3000 |
+
+Na primeira execução, o pipeline baixa o modelo (16 MB, do GitHub Release) e classifica todas as imagens do dataset uma vez; com as 12 mil imagens reais, isso leva alguns minutos na CPU. Nas execuções seguintes, só imagens novas são classificadas.
 
 Na primeira vez, se for usar os serviços de streaming avulsos (`--profile streaming`), construa a imagem antes com `docker compose build pipeline`.
 
@@ -179,6 +181,26 @@ As instruções do projeto original estão preservadas mais abaixo como registro
 - **Um limiar único não basta:** a bateria prevista como lixo tinha confiança 0,86 e passaria por um limiar de 0,80. Classes perigosas precisam de regra própria, o que exige guardar a probabilidade de cada classe, e não só a vencedora.
 
 **Limitações** (também no model card): as fotos do dataset são padronizadas, com um objeto por foto e sem as condições de uma esteira real (luz, sujeira, sobreposição); o desempenho em produção tende a ser menor. Só duplicatas exatas foram removidas.
+
+### Etapa 6a — Modelo no pipeline batch
+
+**O que mudou:** depois da ingestão batch, uma tarefa nova do Prefect (`classify_batch`) classifica as imagens da Bronze com o modelo da etapa 5. As previsões vão para `bronze/predictions/<model_version>/` e o Spark as junta às linhas batch da Silver. Agora a Gold tem, para cada imagem, a classe real **e** a prevista, com confiança, probabilidade de cada classe e versão do modelo.
+
+**Decisões**
+- **O Git guarda um ponteiro, não o modelo.** `ml/modelo/release.json` tem a versão, a URL do arquivo no GitHub Release e o SHA-256 esperado. Na primeira execução o pipeline baixa o `.onnx` para `/data/models`, confere o hash e só então o usa; nas seguintes, usa o arquivo em cache (conferindo o hash de novo). Arquivo corrompido ou trocado é recusado, não usado. Trocar de modelo é mudar um arquivo de 4 linhas, e a troca aparece num diff.
+- **O mesmo pré-processamento do treino, provado por teste.** O pipeline não tem PyTorch: redimensiona e normaliza com Pillow e NumPy. Se isso divergir do `torchvision` do treino (*training-serving skew*), o modelo recebe imagens diferentes das que aprendeu e erra sem dar erro nenhum. Um teste compara as duas versões, pixel a pixel, em imagens de tamanhos diferentes (diferença 0,0). Para conferir que o teste pega o problema, troquei a interpolação bilinear por *nearest*: ele falhou.
+- **Inferência idempotente por versão do modelo.** Imagens que já têm previsão daquela versão não são classificadas de novo; rodar o pipeline duas vezes não refaz o trabalho. Uma versão nova do modelo reclassifica tudo, e as previsões das duas versões ficam lado a lado na Bronze, o que vai permitir comparar modelos.
+- **Probabilidade de todas as classes** (`class_probabilities`, JSON) além da vencedora. É o que a etapa 5 mostrou ser necessário: a regra da etapa 7 para baterias vai olhar `P(battery)` mesmo quando a classe prevista é outra.
+- **Coluna `split` na Silver** (`train`/`val`/`test`, vinda do manifesto). As imagens de treino o modelo já viu; só as de teste medem o modelo de verdade. Sem essa coluna, a acurácia do dashboard seria otimista sem ninguém perceber. O streaming publica só imagens de teste, então seus eventos saem marcados como `test`.
+- **Modelo de teste de 353 bytes.** Os testes de unidade usam um ONNX minúsculo, versionado em `tests/fixtures/` (gerado por um script ao lado), que "classifica" pela cor dominante. Assim o CI testa download, conferência do hash, inferência e junção na Silver em segundos e sem internet. O modelo real é testado à parte (marcador `treino`): baixa o arquivo do Release e confere o hash.
+
+**Bugs encontrados no caminho**
+- **Coluna toda vazia muda de tipo.** O consumidor gravava `predicted_class` nula como coluna sem tipo; o Spark a lia como número e, ao juntar com lotes que têm texto, quebraria a leitura. Agora as colunas de texto são gravadas sempre como texto (`bronze_frame`).
+- **Leitura da Bronze reclamava de coluna duplicada** (`batch_id` no arquivo e no nome da pasta). Agora a leitura é recursiva com junção de schemas (`recursiveFileLookup`, `mergeSchema`).
+- **A versão do dataset era escolhida por acaso.** O dataset do Kaggle traz as mesmas 12.259 fotos em três pastas (`original`, `standardized_256` e `standardized_384`), e o log dizia "36.777 imagens". O código procurava as pastas de classe em todas elas, e a última encontrada vencia: `standardized_384` só era a escolhida por causa da ordem em que o sistema de arquivos lista as pastas. Se essa ordem mudasse, o pipeline leria outra versão, os caminhos deixariam de bater com o manifesto e tudo ficaria sem `split`, sem erro nenhum. Agora a versão é explícita (`DATASET_VARIANT`), uma classe em duas pastas é erro, o log conta só as imagens usadas, e um teste garante que o manifesto e o código usam a mesma versão. De quebra, a listagem do dataset na ingestão caiu de 6 min 40 s para 48 s, porque as outras duas pastas deixaram de ser varridas.
+- **Conflito de dependências:** o pacote `onnx`, usado para gerar o modelo de teste, exigia uma versão do `protobuf` incompatível com o dbt. Ele saiu do ambiente; o arquivo gerado foi versionado.
+
+**Ainda simulado:** a classificação do **streaming** continua sorteada (`simulacao-v0`). Ela vira um serviço com o modelo na etapa 6b.
 
 ---
 

@@ -122,3 +122,39 @@ def test_amostra_sintetica_e_trocada_pelo_dataset_real_quando_ha_credenciais(set
 
     imagens = sorted(p.name for p in root.rglob("*.jpg"))
     assert imagens == ["real.jpg"]  # a amostra sintética foi apagada
+
+
+def _tres_versoes(root, make_image):
+    """Imita o dataset do Kaggle: as mesmas classes em três pastas de versão."""
+    for versao in ["original", "standardized_256", "standardized_384"]:
+        make_image(root / versao / "paper" / "p1.jpg")
+        make_image(root / versao / "glass" / "g1.jpg")
+
+
+def test_dataset_com_tres_versoes_usa_so_a_versao_do_manifesto(tmp_path, make_image):
+    _tres_versoes(tmp_path, make_image)
+
+    found = dataset.find_class_directories(tmp_path)
+
+    assert found == {
+        "paper": tmp_path / "standardized_384" / "paper",
+        "glass": tmp_path / "standardized_384" / "glass",
+    }
+    assert dataset.count_dataset_images(tmp_path) == 2  # e não 6
+
+
+def test_classe_em_duas_pastas_falha_em_vez_de_escolher_em_silencio(tmp_path, make_image):
+    _tres_versoes(tmp_path, make_image)
+
+    with pytest.raises(ValueError, match="mais de uma pasta"):
+        dataset.find_class_directories(tmp_path, variant=None)
+
+
+def test_manifesto_versionado_usa_a_mesma_versao_do_dataset():
+    from ecosort.config import DEFAULT_SPLIT_MANIFEST
+    from ecosort.ml.manifest import read_manifest
+
+    caminhos = [e["image_path"] for e in read_manifest(DEFAULT_SPLIT_MANIFEST)]
+
+    assert caminhos
+    assert all(c.startswith(f"{dataset.DATASET_VARIANT}/") for c in caminhos)

@@ -46,7 +46,7 @@ def produce_events(
 ) -> int:
     settings = settings or get_settings()
     if inventory is None:
-        inventory = build_inventory(download_kaggle_dataset(settings), camera_image_paths(settings))
+        inventory = build_inventory(download_kaggle_dataset(settings), camera_image_paths(settings), split_label="test")
         print(f"[producer] câmeras com um inventário de {len(inventory)} imagens")
     rng = rng or random.Random()
 

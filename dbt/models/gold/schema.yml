@@ -21,6 +21,10 @@ models:
         tests:
           - accepted_values:
               values: [batch, streaming]
+      - name: split
+        tests:
+          - accepted_values:
+              values: [train, val, test]
 
   - name: int_residuos_classificados
     description: "Silver + regras de negócio da seed (reciclável, destino, nomes)."

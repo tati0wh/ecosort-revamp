@@ -37,8 +37,20 @@ def bronze_image_path(settings: Settings, true_class: str, image_id: str, suffix
     return settings.bronze_dir / "images" / true_class / f"{image_id}{suffix.lower()}"
 
 
-def plan_batch(dataset_root: Path, settings: Settings, batch_id: str, ingested_at: datetime) -> list[PlannedImage]:
+def load_splits(settings: Settings) -> dict[str, str]:
+    """Caminho da imagem -> split, a partir do manifesto (vazio se não houver manifesto)."""
+    if not settings.split_manifest_path.exists():
+        return {}
+    from ecosort.ml.manifest import read_manifest
+
+    return {e["image_path"]: e["split"] for e in read_manifest(settings.split_manifest_path) if e["split"]}
+
+
+def plan_batch(
+    dataset_root: Path, settings: Settings, batch_id: str, ingested_at: datetime, splits: dict[str, str] | None = None
+) -> list[PlannedImage]:
     """Monta as linhas de metadados sem gravar nada (fácil de testar)."""
+    splits = splits or {}
     class_dirs = find_class_directories(dataset_root)
     if not class_dirs:
         raise RuntimeError(f"Nenhuma pasta de classe esperada foi encontrada em {dataset_root}.")
@@ -58,8 +70,10 @@ def plan_batch(dataset_root: Path, settings: Settings, batch_id: str, ingested_a
                 "record_id": image_id,
                 "image_id": image_id,
                 "true_class": true_class,
-                # Sem classificador ainda: a previsão fica vazia, em vez da
-                # confiança 1.0 inventada do original. O modelo entra na etapa 6.
+                "split": splits.get(rel_path),
+                # A previsão não é feita na ingestão: a inferência é uma etapa
+                # separada (ecosort.ml.inference), com cache por versão do modelo.
+                # Aqui ela fica vazia (o original gravava confiança 1.0 inventada).
                 "predicted_class": None,
                 "confidence": None,
                 "model_version": None,
@@ -102,7 +116,7 @@ def write_metadata(records: list[dict], path: Path) -> None:
     import pandas as pd  # import tardio: os testes de unidade não precisam do pandas
 
     df = pd.DataFrame(records).astype(
-        {"predicted_class": "string", "model_version": "string", "confidence": "float64"}
+        {"predicted_class": "string", "model_version": "string", "confidence": "float64", "split": "string"}
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(path, index=False)
@@ -117,7 +131,7 @@ def run_batch_ingestion(settings: Settings | None = None, *, now: datetime | Non
 
     ingested_at = now or datetime.now(UTC)
     batch_id = ingested_at.strftime("batch_%Y%m%dT%H%M%S%fZ")
-    planned = plan_batch(dataset_root, settings, batch_id, ingested_at)
+    planned = plan_batch(dataset_root, settings, batch_id, ingested_at, load_splits(settings))
 
     new_images = copy_new_images(planned)
     parquet_path = settings.bronze_dir / "batch_metadata" / f"batch_id={batch_id}" / "metadata.parquet"

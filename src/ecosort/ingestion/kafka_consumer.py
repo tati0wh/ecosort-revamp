@@ -23,12 +23,24 @@ from ecosort.streaming.events import decode_event, to_bronze_record
 Sink = Callable[[list[dict], Settings], str]
 
 
+def bronze_frame(rows: list[dict]):
+    """DataFrame dos eventos com tipos explícitos para o Parquet.
+
+    Uma coluna de texto toda vazia (como `split` com a amostra sintética) seria
+    gravada sem tipo e lida pelo Spark como `int`, o que quebraria a junção com
+    cargas em que ela é texto. Por isso as colunas de texto viram `string`.
+    """
+    import pandas as pd
+
+    df = pd.DataFrame(rows)
+    text_columns = [c for c in df.columns if df[c].dtype == object]
+    return df.astype({c: "string" for c in text_columns})
+
+
 def write_bronze_batch(rows: list[dict], settings: Settings) -> str:
     """Grava um lote em Parquet na Bronze local e envia ao object storage."""
     # Imports aqui dentro: pandas e boto3 só são necessários quando há gravação
     # de verdade, e os testes de unidade não precisam instalá-los.
-    import pandas as pd
-
     from ecosort.storage import ensure_buckets, upload_file
 
     # Microssegundos no nome: dois lotes no mesmo segundo não se sobrescrevem.
@@ -36,7 +48,7 @@ def write_bronze_batch(rows: list[dict], settings: Settings) -> str:
     out_dir = settings.bronze_dir / "stream_events" / f"run_id={run_id}"
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / "events.parquet"
-    pd.DataFrame(rows).to_parquet(out_path, index=False)
+    bronze_frame(rows).to_parquet(out_path, index=False)
     ensure_buckets(settings)
     upload_file(settings.minio_bucket_bronze, f"stream_events/run_id={run_id}/events.parquet", out_path, settings)
     return str(out_path)

@@ -18,4 +18,6 @@ logs/
 
 # Artefatos de modelo: o .onnx vai para um GitHub Release, não para o Git
 *.onnx
+!tests/fixtures/*.onnx
 modelo.zip
+.vscode/

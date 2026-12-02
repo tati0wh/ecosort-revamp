@@ -17,18 +17,25 @@ import pytest
 pytest.importorskip("pyspark")
 pytest.importorskip("pandas")
 
-import pandas as pd  # noqa: E402
 from pyspark.sql import SparkSession  # noqa: E402
 
 from ecosort import dataset  # noqa: E402
 from ecosort.contract import SILVER_COLUMNS, SIMULATED_MODEL_VERSION  # noqa: E402
 from ecosort.ingestion import batch_ingestion as bi  # noqa: E402
+from ecosort.ingestion.kafka_consumer import bronze_frame  # noqa: E402
 from ecosort.processing.spark_jobs import SILVER_TYPES, build_silver_frame, deduplicate, to_silver  # noqa: E402
 from ecosort.streaming.events import InventoryItem, simulate_camera_event, to_bronze_record  # noqa: E402
 
 pytestmark = pytest.mark.pesado
 
 T1 = datetime(2026, 11, 26, 10, 0, tzinfo=UTC)
+
+
+def _stream_df(spark, tmp_path, eventos):
+    """Grava os eventos em Parquet e lê com o Spark: o mesmo caminho da produção."""
+    path = tmp_path / f"stream_{len(list(tmp_path.glob('stream_*')))}.parquet"
+    bronze_frame(eventos).to_parquet(path, index=False)
+    return spark.read.parquet(str(path))
 T2 = datetime(2026, 11, 27, 10, 0, tzinfo=UTC)
 
 
@@ -95,8 +102,8 @@ def test_batch_segue_o_contrato(spark, settings, tmp_path, make_image):
     assert ts == "2026-11-26 10:00:00"
 
 
-def test_streaming_segue_o_contrato(spark):
-    df = spark.createDataFrame(pd.DataFrame(_eventos(3)))
+def test_streaming_segue_o_contrato(spark, tmp_path):
+    df = _stream_df(spark, tmp_path, _eventos(3))
 
     silver = to_silver(df, "streaming")
 
@@ -109,11 +116,11 @@ def test_streaming_segue_o_contrato(spark):
     assert 0.72 <= row["confidence"] <= 0.99
 
 
-def test_is_correct_detecta_erro_de_classificacao(spark):
+def test_is_correct_detecta_erro_de_classificacao(spark, tmp_path):
     eventos = _eventos(1)
     eventos[0]["predicted_class"] = "Glass"
 
-    row = to_silver(spark.createDataFrame(pd.DataFrame(eventos)), "streaming").collect()[0]
+    row = to_silver(_stream_df(spark, tmp_path, eventos), "streaming").collect()[0]
 
     assert row["predicted_class"] == "glass"
     assert row["is_correct"] is False
@@ -131,10 +138,10 @@ def test_deduplicate_mantem_a_ingestao_mais_recente(spark):
     assert result == {"a": 2, "b": 3}
 
 
-def test_evento_relido_aparece_uma_vez(spark):
+def test_evento_relido_aparece_uma_vez(spark, tmp_path):
     # Garantia "pelo menos uma vez": o mesmo evento pode chegar duas vezes à Bronze.
     eventos = _eventos(4)
-    df = spark.createDataFrame(pd.DataFrame(eventos + eventos[:2]))
+    df = _stream_df(spark, tmp_path, eventos + eventos[:2])
 
     assert build_silver_frame(None, df).count() == 4
 

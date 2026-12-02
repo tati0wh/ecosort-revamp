@@ -8,7 +8,7 @@ import pandas as pd
 
 from ecosort.class_map import EXPECTED_CLASSES
 from ecosort.config import Settings, get_settings
-from ecosort.contract import SILVER_COLUMNS, SOURCE_TYPES
+from ecosort.contract import SILVER_COLUMNS, SOURCE_TYPES, SPLITS
 
 
 def run_expectations(df: pd.DataFrame) -> list:
@@ -31,6 +31,7 @@ def run_expectations(df: pd.DataFrame) -> list:
         ge_df.expect_column_values_to_be_in_set("predicted_class", classes),
         ge_df.expect_column_values_to_be_between("confidence", min_value=0.0, max_value=1.0),
         ge_df.expect_column_values_to_be_in_set("source_type", list(SOURCE_TYPES)),
+        ge_df.expect_column_values_to_be_in_set("split", list(SPLITS)),
     ]
 
 

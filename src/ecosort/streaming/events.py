@@ -30,9 +30,12 @@ class InventoryItem:
 
     class_name: str  # classe verdadeira (pasta do dataset), já normalizada
     image_path: str  # caminho relativo à raiz do dataset, sempre com "/"
+    split: str | None = None  # split do manifesto, quando o inventário foi filtrado por ele
 
 
-def build_inventory(dataset_root: Path, allowed_paths: set[str] | None = None) -> list[InventoryItem]:
+def build_inventory(
+    dataset_root: Path, allowed_paths: set[str] | None = None, split_label: str | None = None
+) -> list[InventoryItem]:
     """Lista as imagens disponíveis para a simulação das câmeras.
 
     `allowed_paths` restringe o inventário (por exemplo, às imagens do split
@@ -45,7 +48,7 @@ def build_inventory(dataset_root: Path, allowed_paths: set[str] | None = None) -
             if image_path.is_file() and image_path.suffix.lower() in IMAGE_SUFFIXES:
                 inventory.append(InventoryItem(class_name, image_path.relative_to(dataset_root).as_posix()))
     if allowed_paths is not None:
-        filtered = [item for item in inventory if item.image_path in allowed_paths]
+        filtered = [InventoryItem(i.class_name, i.image_path, split_label) for i in inventory if i.image_path in allowed_paths]
         if filtered:
             inventory = filtered
         else:
@@ -75,6 +78,7 @@ def simulate_camera_event(item: InventoryItem, rng: random.Random, now: datetime
         "image_path": item.image_path,
         "image_id": image_id_from_path(item.image_path),
         "true_class": true_class,
+        "split": item.split,
         "predicted_class": true_class,
         "confidence": round(rng.uniform(0.72, 0.99), 4),
         "model_version": SIMULATED_MODEL_VERSION,

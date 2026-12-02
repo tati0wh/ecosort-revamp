@@ -21,7 +21,10 @@ def test_image_id_muda_com_o_caminho():
 
 
 def test_contrato_separa_verdade_de_previsao():
-    for coluna in ["record_id", "image_id", "true_class", "predicted_class", "confidence", "model_version", "is_correct"]:
+    for coluna in [
+        "record_id", "image_id", "true_class", "split", "predicted_class", "confidence",
+        "class_probabilities", "model_version", "is_correct",
+    ]:
         assert coluna in SILVER_COLUMNS
     assert "class_label" not in SILVER_COLUMNS  # a coluna ambígua do original saiu
     assert SOURCE_TYPES == ("batch", "streaming")

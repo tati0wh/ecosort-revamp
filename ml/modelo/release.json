@@ -1,0 +1,6 @@
+{
+  "model_version": "ecosort-efficientnet_b0-20261127",
+  "url": "https://github.com/tati0wh/ecosort-revamp/releases/download/modelo-v1/ecosort_classifier.onnx",
+  "sha256": "3d82fe83ef119e9a6724848c23bb012bae066fca1d5c64148cf5264df6855e01",
+  "labels": "labels.json"
+}
