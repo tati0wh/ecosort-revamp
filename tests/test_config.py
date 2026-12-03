@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from ecosort.config import Settings, _bool, _int, get_settings
+from ecosort.config import Settings, _bool, _int, get_settings, validate_storage
 
 
 @pytest.mark.parametrize("valor", ["1", "true", "TRUE", " yes ", "y", "sim"])
@@ -140,12 +140,15 @@ def test_bucket_s3_com_placeholder_falha_com_mensagem_clara(sem_storage_env, tmp
         get_settings()
 
 
-def test_buckets_s3_validos_passam(sem_storage_env, tmp_path):
-    sem_storage_env.setenv("ECOSORT_DATA_DIR", str(tmp_path))
-    sem_storage_env.setenv("ECOSORT_LAKEHOUSE_DIR", str(tmp_path / "lh"))
-    sem_storage_env.setenv("ECOSORT_DUCKDB_PATH", str(tmp_path / "db" / "e.duckdb"))
+def test_buckets_s3_validos_passam(sem_storage_env):
+    # Chama só a validação: get_settings() também cria as pastas de dados, e um
+    # teste não deve criar nada fora da pasta temporária (no CI, criar /data dá
+    # PermissionError; numa máquina de desenvolvimento, cria pastas de verdade).
     sem_storage_env.setenv("ECOSORT_STORAGE_BACKEND", "s3")
     for camada in ("BRONZE", "SILVER", "GOLD"):
         sem_storage_env.setenv(f"STORAGE_BUCKET_{camada}", f"ecosort-{camada.lower()}-123456789012")
+    s = Settings()
 
-    assert get_settings().storage_bucket_gold == "ecosort-gold-123456789012"
+    validate_storage(s)  # não levanta erro
+
+    assert s.storage_bucket_gold == "ecosort-gold-123456789012"
