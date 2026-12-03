@@ -97,8 +97,17 @@ services:
         condition: service_healthy
     env_file:
       - .env
+      # Etapa 9: se existir, liga o modo s3 (ver .env.aws.example). Opcional.
+      - path: .env.aws
+        required: false
     environment:
       - PYTHONPATH=/app/src
+      # Etapa 9 (modo s3): credenciais temporárias da role ecosort-pipeline,
+      # repassadas do terminal só pelo nome (sem valor escrito aqui nem no .env).
+      # Sem elas no terminal, as variáveis nem aparecem no container.
+      - AWS_ACCESS_KEY_ID
+      - AWS_SECRET_ACCESS_KEY
+      - AWS_SESSION_TOKEN
     volumes:
       - ./data:/data
       - ./kaggle:/root/.kaggle:ro
@@ -180,8 +189,17 @@ services:
         condition: service_healthy
     env_file:
       - .env
+      # Etapa 9: se existir, liga o modo s3 (ver .env.aws.example). Opcional.
+      - path: .env.aws
+        required: false
     environment:
       - PYTHONPATH=/app/src
+      # Etapa 9 (modo s3): credenciais temporárias da role ecosort-pipeline,
+      # repassadas do terminal só pelo nome (sem valor escrito aqui nem no .env).
+      # Sem elas no terminal, as variáveis nem aparecem no container.
+      - AWS_ACCESS_KEY_ID
+      - AWS_SECRET_ACCESS_KEY
+      - AWS_SESSION_TOKEN
     volumes:
       - ./data:/data
       - ./kaggle:/root/.kaggle:ro

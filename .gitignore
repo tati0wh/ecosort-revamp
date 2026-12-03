@@ -1,4 +1,6 @@
 .env
+.env.aws*
+!.env.aws.example
 kaggle/kaggle.json
 data/
 __pycache__/

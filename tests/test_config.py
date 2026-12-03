@@ -76,3 +76,76 @@ def test_settings_le_o_ambiente_na_criacao_e_nao_no_import(monkeypatch, tmp_path
     assert s.lakehouse_dir == tmp_path / "lh"
     assert s.stream_events_on_pipeline == 7
     assert s.allow_sample_data is False
+
+
+# --- Object storage (etapa 9) -------------------------------------------------
+
+_STORAGE_VARS = [
+    "ECOSORT_STORAGE_BACKEND", "STORAGE_BUCKET_GOLD", "MINIO_BUCKET_GOLD",
+    "ECOSORT_UPLOAD_IMAGES", "ECOSORT_UPLOAD_IMAGES_TO_MINIO",
+]
+
+
+@pytest.fixture
+def sem_storage_env(monkeypatch):
+    for nome in _STORAGE_VARS:
+        monkeypatch.delenv(nome, raising=False)
+    return monkeypatch
+
+
+def test_storage_padrao_e_o_seaweedfs_local(sem_storage_env):
+    s = Settings()
+    assert s.storage_backend == "seaweedfs"
+    assert s.storage_bucket_gold == "gold"
+    assert s.upload_images_to_storage is True
+
+
+def test_nome_antigo_minio_ainda_vale(sem_storage_env):
+    # Um .env de antes da etapa 9 continua funcionando.
+    sem_storage_env.setenv("MINIO_BUCKET_GOLD", "ouro-antigo")
+    sem_storage_env.setenv("ECOSORT_UPLOAD_IMAGES_TO_MINIO", "false")
+
+    s = Settings()
+
+    assert s.storage_bucket_gold == "ouro-antigo"
+    assert s.upload_images_to_storage is False
+
+
+def test_nome_novo_tem_prioridade_sobre_o_antigo(sem_storage_env):
+    sem_storage_env.setenv("MINIO_BUCKET_GOLD", "ouro-antigo")
+    sem_storage_env.setenv("STORAGE_BUCKET_GOLD", "ecosort-gold-123")
+
+    assert Settings().storage_bucket_gold == "ecosort-gold-123"
+
+
+def test_backend_de_storage_invalido_falha_cedo(sem_storage_env, tmp_path):
+    sem_storage_env.setenv("ECOSORT_DATA_DIR", str(tmp_path))
+    sem_storage_env.setenv("ECOSORT_LAKEHOUSE_DIR", str(tmp_path / "lh"))
+    sem_storage_env.setenv("ECOSORT_DUCKDB_PATH", str(tmp_path / "db" / "e.duckdb"))
+    sem_storage_env.setenv("ECOSORT_STORAGE_BACKEND", "minio")
+
+    with pytest.raises(ValueError, match="ECOSORT_STORAGE_BACKEND"):
+        get_settings()
+
+
+def test_bucket_s3_com_placeholder_falha_com_mensagem_clara(sem_storage_env, tmp_path):
+    # O que aconteceu na primeira execução real: o .env.aws copiado sem trocar <conta>.
+    sem_storage_env.setenv("ECOSORT_DATA_DIR", str(tmp_path))
+    sem_storage_env.setenv("ECOSORT_LAKEHOUSE_DIR", str(tmp_path / "lh"))
+    sem_storage_env.setenv("ECOSORT_DUCKDB_PATH", str(tmp_path / "db" / "e.duckdb"))
+    sem_storage_env.setenv("ECOSORT_STORAGE_BACKEND", "s3")
+    sem_storage_env.setenv("STORAGE_BUCKET_BRONZE", "ecosort-bronze-<conta>")
+
+    with pytest.raises(ValueError, match=r"\.env\.aws.*<conta>"):
+        get_settings()
+
+
+def test_buckets_s3_validos_passam(sem_storage_env, tmp_path):
+    sem_storage_env.setenv("ECOSORT_DATA_DIR", str(tmp_path))
+    sem_storage_env.setenv("ECOSORT_LAKEHOUSE_DIR", str(tmp_path / "lh"))
+    sem_storage_env.setenv("ECOSORT_DUCKDB_PATH", str(tmp_path / "db" / "e.duckdb"))
+    sem_storage_env.setenv("ECOSORT_STORAGE_BACKEND", "s3")
+    for camada in ("BRONZE", "SILVER", "GOLD"):
+        sem_storage_env.setenv(f"STORAGE_BUCKET_{camada}", f"ecosort-{camada.lower()}-123456789012")
+
+    assert get_settings().storage_bucket_gold == "ecosort-gold-123456789012"

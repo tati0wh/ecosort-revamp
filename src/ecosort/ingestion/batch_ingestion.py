@@ -137,12 +137,12 @@ def run_batch_ingestion(settings: Settings | None = None, *, now: datetime | Non
     parquet_path = settings.bronze_dir / "batch_metadata" / f"batch_id={batch_id}" / "metadata.parquet"
     write_metadata([p.record for p in planned], parquet_path)
 
-    upload_file(settings.minio_bucket_bronze, f"batch_metadata/batch_id={batch_id}/metadata.parquet", parquet_path, settings)
+    upload_file(settings.storage_bucket_bronze, f"batch_metadata/batch_id={batch_id}/metadata.parquet", parquet_path, settings)
     uploaded_images = 0
-    if settings.upload_images_to_minio:
+    if settings.upload_images_to_storage:
         for image in new_images:
             key = image.relative_to(settings.bronze_dir).as_posix()
-            upload_file(settings.minio_bucket_bronze, key, image, settings)
+            upload_file(settings.storage_bucket_bronze, key, image, settings)
             uploaded_images += 1
 
     print(f"[batch] {len(planned)} registros em {parquet_path}; {len(new_images)} imagens novas na Bronze")

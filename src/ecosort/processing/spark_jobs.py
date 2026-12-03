@@ -222,8 +222,8 @@ def promote_candidate_to_silver(settings: Settings | None = None) -> dict:
         df.write.format("delta").mode("overwrite").partitionBy("true_class").save(str(delta_dir))
         df.write.mode("overwrite").partitionBy("true_class").parquet(str(parquet_dir))
 
-        upload_directory(settings.minio_bucket_silver, "delta/residuos", delta_dir, settings)
-        upload_directory(settings.minio_bucket_silver, "parquet/residuos", parquet_dir, settings)
+        upload_directory(settings.storage_bucket_silver, "delta/residuos", delta_dir, settings)
+        upload_directory(settings.storage_bucket_silver, "parquet/residuos", parquet_dir, settings)
 
         count = df.count()
         print(f"[spark] Silver Delta/Parquet promovida com {count} registros.")

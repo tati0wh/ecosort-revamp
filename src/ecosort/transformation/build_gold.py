@@ -60,7 +60,7 @@ def run_dbt_gold(settings: Settings | None = None) -> dict:
     finally:
         con.close()
 
-    upload_directory(settings.minio_bucket_gold, "parquet", export_dir, settings)
+    upload_directory(settings.storage_bucket_gold, "parquet", export_dir, settings)
     print(f"[dbt] Gold exportada para {export_dir} e DuckDB em {settings.duckdb_path}")
     alerts = quality_alerts(DBT_PROJECT_DIR / "target" / "run_results.json")
     for alert in alerts:

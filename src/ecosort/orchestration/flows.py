@@ -78,6 +78,12 @@ def ecosort_pipeline() -> dict:
     logger = get_run_logger()
     logger.info("Iniciando pipeline EcoSort...")
 
+    # Configuração errada falha aqui, uma vez, antes de qualquer tarefa: as
+    # tarefas têm novas tentativas (retries), que servem para falhas
+    # passageiras de rede, não para um .env errado.
+    settings = get_settings()
+    logger.info(f"Object storage: {settings.storage_backend}")
+
     prepare_storage_task()
     batch_info = batch_ingestion_task()
     inference_info = classify_batch_task()

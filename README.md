@@ -29,7 +29,7 @@
 | 6 | Modelo dentro do pipeline (6a batch, 6b streaming) | ✅ concluída |
 | 7 | Qualidade do modelo como qualidade de dados + revisão humana | ✅ concluída |
 | 8 | Fundação na AWS com Terraform (orçamento, S3, IAM) | ✅ concluída |
-| 9 | Armazenamento local → Amazon S3 | ⏳ |
+| 9 | Lakehouse no Amazon S3 (opcional, ligado por configuração) | ✅ concluída |
 | 10 | Fechamento: arquitetura, custos e aprendizados | ⏳ |
 
 ## Como executar (revamp)
@@ -307,6 +307,59 @@ terraform plan "-out=etapa8.tfplan"                    # leia antes de aplicar
 terraform apply "etapa8.tfplan"
 ```
 Para desfazer tudo: `terraform destroy`. Com arquivos nos buckets, é preciso esvaziá-los antes, ou aplicar com `force_destroy_buckets = true`.
+
+### Etapa 9 — Lakehouse no Amazon S3
+
+**O que mudou:** o mesmo pipeline grava no SeaweedFS local (padrão) ou nos buckets S3 criados na etapa 8. A troca é por configuração, com um arquivo opcional:
+
+| Arquivo `.env.aws` | Onde o pipeline grava |
+|---|---|
+| não existe | SeaweedFS local, como sempre |
+| existe (copiado de `.env.aws.example`) | Amazon S3, nos buckets `ecosort-{bronze,silver,gold}-<conta>` |
+
+**Credenciais: temporárias, da role do pipeline, sem chave em arquivo nenhum**
+- O pipeline não usa as suas credenciais de administradora. Antes do `docker compose up`, o terminal gera credenciais **da role `ecosort-pipeline`**, válidas por no máximo 1 hora:
+  ```powershell
+  aws configure export-credentials --profile ecosort-pipeline --format powershell | Out-String | Invoke-Expression
+  ```
+- O docker-compose repassa as variáveis `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` e `AWS_SESSION_TOKEN` **só pelo nome**: o valor nunca fica escrito no `docker-compose.yml` nem no `.env`. Sem elas no terminal, as variáveis nem existem no container.
+- O perfil `ecosort-pipeline` do AWS CLI assume a role usando o login da administradora (`source_profile = ecosort`). A role só lista os três buckets e lê, grava e apaga arquivos neles. Ela não consegue nem listar os outros buckets da conta, nem criar um bucket, nem tocar no IAM.
+- Se aparecer uma chave sem token de sessão (o formato das chaves permanentes de usuário IAM), o pipeline avisa: `ATENÇÃO: ... parece uma chave permanente`.
+- **Por que não montar o `~/.aws` no container:** o boto3 do pipeline (1.34) é anterior ao `aws login` e não entende as credenciais dele. Atualizar o boto3 só por isso arriscaria conflitos com o resto das dependências. E montar a pasta inteira de credenciais da administradora num container contraria a ideia de permissão mínima. As variáveis de ambiente temporárias resolvem as duas coisas. Num servidor de verdade (EC2, ECS), o equivalente é a role da própria máquina, sem nenhuma etapa manual.
+
+**Decisões**
+- **Na AWS, o pipeline não cria buckets.** Localmente, o `ensure_buckets` cria o que faltar. No S3, ele só confere e, se faltar algo, falha com uma mensagem que aponta para o `terraform apply`. Quem é dono da infraestrutura é o Terraform; a role nem tem a permissão. Um teste garante que, no modo S3, nenhuma chamada de criação acontece (o `Stubber` do botocore falha em qualquer chamada não prevista).
+- **Nomes `MINIO_*` → `STORAGE_*`**, como prometido desde a etapa 0. Os nomes antigos continuam aceitos como reserva, para um `.env` antigo não quebrar; um teste cobre isso.
+- **O que vai para o S3:** o mesmo que já ia para o SeaweedFS: metadados do batch e eventos do streaming (Bronze), as imagens se `ECOSORT_UPLOAD_IMAGES=true`, a Silver (Delta e Parquet) e a Gold exportada. As previsões do modelo (`bronze/predictions`) e o arquivo do DuckDB ficam só no disco local: as previsões são recriáveis a partir do modelo versionado, e o DuckDB é a cópia de consulta da Gold.
+- **Custo:** cada execução faz algumas centenas de gravações no S3 (frações de centavo de dólar, cobertas pelos créditos). Com o upload das imagens ligado, a primeira execução grava 12 mil arquivos (alguns centavos).
+
+**Permissão mínima, comprovada na conta real** (com as credenciais da role `ecosort-pipeline`):
+
+| Teste | Resposta da AWS |
+|---|---|
+| listar os buckets da conta (`aws s3 ls`) | `AccessDenied`: *no identity-based policy allows the s3:ListAllMyBuckets action* |
+| criar um bucket (`aws s3 mb`) | `AccessDenied`: *no identity-based policy allows the s3:CreateBucket action* |
+| ler o bucket gold | funciona |
+
+**Resultado no S3** (primeira execução real, `PASS=49` no dbt):
+
+| Bucket | Arquivos | Tamanho |
+|---|---|---|
+| bronze | 2 | 1,6 MB (metadados do batch e o lote do streaming) |
+| silver | 88 | 5,5 MB (Delta e Parquet) |
+| gold | 8 | 67 KB (as 8 tabelas da Gold) |
+
+- **Trocar o destino não migra o histórico:** a Bronze no S3 começa vazia e recebe só o que é escrito a partir da troca; as execuções antigas ficam no SeaweedFS. A Silver e a Gold ficam completas porque são reescritas a cada execução.
+- **A Silver ficou lenta no S3:** a promoção levou 2 minutos (contra cerca de 15 segundos no local), porque são 88 arquivos pequenos atravessando a internet um a um. Na escala do projeto isso não importa; num volume real, o caminho seria o Spark gravar direto no S3 (conector `s3a`), em vez de gravar no disco e copiar.
+
+**Bug encontrado na primeira execução:** o `.env.aws` foi copiado sem trocar `<conta>` pelo número da conta. O pipeline parou antes de gravar qualquer coisa (bom), mas com um erro de validação do botocore cheio de expressões regulares, e tentou 4 vezes (ruim: um `.env` errado não se resolve tentando de novo). Agora os nomes dos buckets são validados quando a configuração é lida, com uma mensagem que diz o que fazer, e essa validação roda no início do fluxo, fora das tarefas com novas tentativas. Um teste reproduz o caso.
+
+**Como usar** (com `aws login --profile ecosort` feito e o `.env.aws` preenchido):
+```powershell
+aws configure export-credentials --profile ecosort-pipeline --format powershell | Out-String | Invoke-Expression
+docker compose up --build
+```
+Para voltar ao modo local: renomeie o `.env.aws` (por exemplo, para `.env.aws.off`) e feche o terminal, o que apaga as credenciais da memória.
 
 ---
 

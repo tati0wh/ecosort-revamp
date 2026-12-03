@@ -54,7 +54,7 @@ def write_bronze_batch(rows: list[dict], settings: Settings) -> str:
     out_path = out_dir / "events.parquet"
     bronze_frame(rows).to_parquet(out_path, index=False)
     ensure_buckets(settings)
-    upload_file(settings.minio_bucket_bronze, f"stream_events/run_id={run_id}/events.parquet", out_path, settings)
+    upload_file(settings.storage_bucket_bronze, f"stream_events/run_id={run_id}/events.parquet", out_path, settings)
     return str(out_path)
 
 

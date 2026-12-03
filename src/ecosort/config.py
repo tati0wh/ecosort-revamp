@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -37,6 +38,34 @@ def _env_int(name: str, default: int):
     return field(default_factory=lambda: _int(name, default))
 
 
+# Para variáveis renomeadas: lê o nome novo e, se ele não existir, o antigo.
+# Assim um .env antigo continua funcionando depois da troca de nome.
+def _first_env(names: tuple[str, ...]) -> str | None:
+    for name in names:
+        value = os.getenv(name)
+        if value is not None:
+            return value
+    return None
+
+
+def _env_str_renamed(names: tuple[str, ...], default: str):
+    return field(default_factory=lambda: _first_env(names) or default)
+
+
+def _env_bool_renamed(names: tuple[str, ...], default: bool):
+    def read() -> bool:
+        raw = _first_env(names)
+        return default if raw is None else raw.strip().lower() in {"1", "true", "yes", "y", "sim"}
+
+    return field(default_factory=read)
+
+
+STORAGE_BACKENDS = ("seaweedfs", "s3")
+
+# Regras de nome de bucket do S3 (3 a 63 caracteres; minúsculas, números, ponto e hífen).
+_S3_BUCKET_NAME = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+
+
 # Manifesto versionado no Git (gerado por `python -m ecosort.ml.prepare_dataset`).
 # src/ecosort/config.py -> raiz do projeto (no Docker: /app).
 DEFAULT_SPLIT_MANIFEST = Path(__file__).resolve().parents[2] / "ml" / "split_manifest.csv"
@@ -54,19 +83,30 @@ class Settings:
     kaggle_dataset_dir: Path = _env_path("KAGGLE_DATASET_DIR", "/data/raw/garbage-classification-v2")
     allow_sample_data: bool = _env_bool("ECOSORT_ALLOW_SAMPLE_DATA", True)
     max_images_per_class: int = _env_int("ECOSORT_MAX_IMAGES_PER_CLASS", 0)
-    upload_images_to_minio: bool = _env_bool("ECOSORT_UPLOAD_IMAGES_TO_MINIO", True)
+    upload_images_to_storage: bool = _env_bool_renamed(
+        ("ECOSORT_UPLOAD_IMAGES", "ECOSORT_UPLOAD_IMAGES_TO_MINIO"), True
+    )
     split_manifest_path: Path = _env_path("ECOSORT_SPLIT_MANIFEST", str(DEFAULT_SPLIT_MANIFEST))
     model_release_path: Path = _env_path("ECOSORT_MODEL_RELEASE", str(DEFAULT_MODEL_RELEASE))
     model_cache_dir: Path = _env_path("ECOSORT_MODEL_CACHE_DIR", "/data/models")
     inference_batch_size: int = _env_int("ECOSORT_INFERENCE_BATCH_SIZE", 32)
 
-    minio_endpoint: str = _env_str("MINIO_ENDPOINT", "seaweedfs:8333")
-    minio_external_endpoint: str = _env_str("MINIO_EXTERNAL_ENDPOINT", "http://localhost:8333")
-    minio_access_key: str = _env_str("MINIO_ACCESS_KEY", "ecosort")
-    minio_secret_key: str = _env_str("MINIO_SECRET_KEY", "ecosort123")
-    minio_bucket_bronze: str = _env_str("MINIO_BUCKET_BRONZE", "bronze")
-    minio_bucket_silver: str = _env_str("MINIO_BUCKET_SILVER", "silver")
-    minio_bucket_gold: str = _env_str("MINIO_BUCKET_GOLD", "gold")
+    # Object storage (etapa 9): "seaweedfs" (local, padrão) ou "s3" (AWS).
+    # Os nomes MINIO_* antigos ainda valem, como reserva dos STORAGE_*.
+    storage_backend: str = _env_str("ECOSORT_STORAGE_BACKEND", "seaweedfs")
+    storage_endpoint: str = _env_str_renamed(("STORAGE_ENDPOINT", "MINIO_ENDPOINT"), "seaweedfs:8333")
+    storage_external_endpoint: str = _env_str_renamed(
+        ("STORAGE_EXTERNAL_ENDPOINT", "MINIO_EXTERNAL_ENDPOINT"), "http://localhost:8333"
+    )
+    storage_access_key: str = _env_str_renamed(("STORAGE_ACCESS_KEY", "MINIO_ACCESS_KEY"), "ecosort")
+    storage_secret_key: str = _env_str_renamed(("STORAGE_SECRET_KEY", "MINIO_SECRET_KEY"), "ecosort123")
+    storage_bucket_bronze: str = _env_str_renamed(("STORAGE_BUCKET_BRONZE", "MINIO_BUCKET_BRONZE"), "bronze")
+    storage_bucket_silver: str = _env_str_renamed(("STORAGE_BUCKET_SILVER", "MINIO_BUCKET_SILVER"), "silver")
+    storage_bucket_gold: str = _env_str_renamed(("STORAGE_BUCKET_GOLD", "MINIO_BUCKET_GOLD"), "gold")
+    # Só no modo "s3". As credenciais NÃO ficam aqui: vêm das variáveis padrão
+    # da AWS (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN),
+    # temporárias, geradas na hora para a role do pipeline.
+    aws_region: str = _env_str("AWS_REGION", "us-east-2")
 
     kafka_bootstrap_servers: str = _env_str("KAFKA_BOOTSTRAP_SERVERS", "redpanda:9092")
     kafka_topic: str = _env_str("KAFKA_TOPIC", "residuos-eventos")
@@ -103,8 +143,26 @@ class Settings:
         return self.lakehouse_dir / "great_expectations" / "data_docs"
 
 
+def validate_storage(settings: Settings) -> None:
+    """Erros de configuração do storage aparecem aqui, com o que fazer, e não
+    como um erro de validação do botocore no meio do pipeline."""
+    if settings.storage_backend not in STORAGE_BACKENDS:
+        raise ValueError(
+            f"ECOSORT_STORAGE_BACKEND={settings.storage_backend!r} não é válido; use um de {STORAGE_BACKENDS}."
+        )
+    if settings.storage_backend == "s3":
+        buckets = [settings.storage_bucket_bronze, settings.storage_bucket_silver, settings.storage_bucket_gold]
+        invalidos = [b for b in buckets if not _S3_BUCKET_NAME.match(b)]
+        if invalidos:
+            raise ValueError(
+                f"Nome de bucket inválido para o S3: {invalidos}. Preencha o .env.aws com os nomes do "
+                "`terraform output buckets` (troque <conta> pelo número da conta)."
+            )
+
+
 def get_settings() -> Settings:
     settings = Settings()
+    validate_storage(settings)
     for path in [
         settings.data_dir,
         settings.kaggle_dataset_dir,
