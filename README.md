@@ -6,19 +6,83 @@
 > O revamp é um trabalho de portfólio de engenharia de dados feito por Tatiana ([@tati0wh](https://github.com/tati0wh)), com autorização do Leonardo.
 > O estado do projeto antes do revamp está preservado na tag `v1.0-original` e todo o histórico de commits foi mantido.
 
+## Em 30 segundos
+
+Um lakehouse de triagem de resíduos que **classifica fotos de lixo com um modelo de visão computacional real**, em lote e em tempo real, e trata a qualidade desse modelo como qualidade de dados: mede, monitora, alerta e manda para revisão humana o que não deve seguir sozinho. Roda inteiro no Docker, com uma linha de configuração para gravar no Amazon S3 em vez do storage local.
+
+| | |
+|---|---|
+| **Dados** | 12.259 fotos de 10 classes ([Kaggle](https://www.kaggle.com/datasets/sumn2u/garbage-classification-v2)), split 70/15/15 por hash, sem vazamento entre treino e teste |
+| **Modelo** | EfficientNet-B0 (transfer learning, GPU gratuita do Kaggle), exportado para ONNX e executado em CPU: **95,9% de acurácia** no teste |
+| **Revisão humana** | 12% das previsões vão para revisão; das que seguem direto, **99,3% estão certas**, e **nenhuma bateria escapa** |
+| **Batch × streaming** | o mesmo modelo nos dois caminhos: **0 previsões diferentes** para as mesmas fotos |
+| **Engenharia** | 179 testes automatizados, 6 jobs de CI, infraestrutura AWS em Terraform (24 recursos), credenciais só temporárias |
+| **Custo** | US$ 0 cobrado (plano Free da AWS; tudo o mais roda local) |
+
+### Arquitetura
+
+```mermaid
+flowchart LR
+    kaggle["Dataset Kaggle<br/>12.259 fotos"] --> batch["Ingestão batch<br/>manifesto e split"]
+    cams["Câmeras simuladas"] -->|residuos-eventos| rp[("Redpanda")]
+    rp --> clf["Classificador<br/>em tempo real"]
+    clf -->|residuos-classificados| writer["Gravador<br/>da Bronze"]
+    clf -.->|foto ilegível| dlq["Fila de erros<br/>DLQ"]
+    model["Modelo ONNX<br/>GitHub Release + SHA-256"] --> inf["Inferência batch"]
+    model --> clf
+    batch --> bronze[("Bronze")]
+    writer --> bronze
+    bronze <--> inf
+    bronze --> spark["Spark<br/>contrato e deduplicação"]
+    spark --> ge{"Great Expectations<br/>quality gate"}
+    ge --> silver[("Silver")]
+    silver --> dbt["dbt<br/>regras de negócio e<br/>métricas do modelo"]
+    dbt --> gold[("Gold / DuckDB")]
+    gold --> bi["Metabase"]
+    gold --> fila["Fila de revisão<br/>humana"]
+```
+
+O Prefect orquestra o pipeline; Bronze, Silver e Gold ficam no SeaweedFS local ou no Amazon S3 (etapa 9).
+
+| Camada | Ferramentas |
+|---|---|
+| Streaming | Redpanda, `confluent-kafka` |
+| Processamento | PySpark, Delta Lake |
+| Qualidade | Great Expectations (quality gate da Silver), testes do dbt (incluindo alertas do modelo) |
+| Transformação | dbt + DuckDB |
+| ML | PyTorch (treino no Kaggle), ONNX Runtime (inferência em CPU) |
+| Orquestração | Prefect |
+| Storage | SeaweedFS (local) ou Amazon S3 |
+| Infraestrutura | Terraform, AWS (S3, IAM, Budgets) |
+| CI | GitHub Actions |
+| BI | Metabase |
+
+### Os aprendizados que mais valeram
+
+Cada etapa tem a sua seção no [diário](#diário-das-etapas-decisões-e-aprendizados), com as decisões e os erros encontrados. Os que eu levaria para qualquer projeto:
+
+1. **Número bom demais se investiga antes de se comemorar.** A acurácia de 100% no streaming tinha 1,5% de chance de acontecer; a conferência com o batch mostrou que era sorte, não bug (etapa 6b).
+2. **Os piores erros são os silenciosos.** A versão do dataset era escolhida pela ordem das pastas; uma coluna toda vazia mudava de tipo; os alertas do dbt estavam numa pasta que ele não lê. Nenhum dava erro. Por isso os testes importantes foram conferidos quebrando o código de propósito, para ver se falhavam (etapas 6a e 7).
+3. **A validação escolhe, o teste confirma.** O limiar da regra da bateria (0,05) saiu da validação; o 0,10, que parecia perfeito no teste, estava ajustado à única foto que precisava pegar (etapa 7).
+4. **Medir no lugar certo.** A fila de revisão do dataset inteiro tem 4,6% das fotos; a taxa real para fotos novas é 12%. Dimensionar a equipe pela primeira estimativa erraria por 2,6 vezes (etapa 7).
+5. **Confirmar a escrita antes de confirmar a leitura.** O offset só é confirmado depois que o resultado foi gravado ou publicado; a repetição que isso pode causar é removida pelo `event_id` na Silver (etapas 2 e 6b).
+6. **Ler a documentação atual antes do tutorial.** A conta AWS nova não tem usuário root e usa credenciais temporárias; o plano de segurança mudou antes de qualquer recurso ser criado (etapa 8).
+7. **Permissão mínima se prova.** A role do pipeline tentando listar os buckets da conta ou criar um bucket recebe `AccessDenied` da própria AWS (etapa 9).
+8. **Dependências somem.** O MinIO saiu do Docker Hub e o projeto original parou de rodar; versão fixada não protege contra a remoção da imagem (etapa 0).
+
 ## Original × Revamp
 
 | Tema | Projeto original (Tatiana e Leonardo) | Revamp (Tatiana) |
 |---|---|---|
-| Classificação das imagens | **Simulada**: `predicted_class` = classe verdadeira e `confidence` sorteada entre 0,72 e 0,99 (streaming) ou fixa em 1,0 (batch) | Modelo de visão computacional real (transfer learning), treinado com GPU gratuita e executado em CPU com ONNX dentro do pipeline |
-| Qualidade | Great Expectations sobre a Silver; testes dbt básicos | Qualidade do modelo tratada como qualidade de dados: matriz de confusão por classe, fila de revisão humana para baixa confiança, monitoramento da confiança no tempo |
-| Streaming | Kafka + Zookeeper (Confluent 7.6) e `kafka-python` | Redpanda + Redpanda Console, `confluent-kafka`, commit de offset só depois de gravar e teste de integração no CI |
-| Armazenamento | MinIO local (compatível com S3) | SeaweedFS local (o MinIO saiu do Docker Hub) e Amazon S3 com infraestrutura em Terraform e alertas de custo |
-| Engenharia | Sem testes automatizados nem CI | Testes, CI com GitHub Actions, idempotência e contrato de dados |
+| Classificação das imagens | **Simulada**: `predicted_class` = classe verdadeira e `confidence` sorteada entre 0,72 e 0,99 (streaming) ou fixa em 1,0 (batch) | Modelo de visão computacional real (EfficientNet-B0), treinado com GPU gratuita e executado em CPU com ONNX, no batch e num serviço de streaming |
+| Qualidade | Great Expectations sobre a Silver; testes dbt básicos | Contrato de dados; qualidade do modelo na Gold (acurácia, matriz de confusão, monitoramento diário); fila de revisão humana; alertas no dbt |
+| Streaming | Kafka + Zookeeper (Confluent 7.6) e `kafka-python` | Redpanda, classificador em tempo real com fila de erros, commit de offset só depois de gravar e teste de integração no CI |
+| Armazenamento | MinIO local (compatível com S3) | SeaweedFS local (o MinIO saiu do Docker Hub) ou Amazon S3, com infraestrutura em Terraform, permissão mínima e alerta de orçamento |
+| Engenharia | Sem testes automatizados nem CI | 179 testes, 6 jobs de CI, idempotência, contrato de dados e configuração validada no início |
 
 ## Roteiro do revamp
 
-| # | Etapa | Status |
+| Etapa | Tema | Status |
 |---|---|---|
 | 0 | Fork, linha de base reproduzível e atribuição | ✅ concluída |
 | 1 | Testes (pytest, ruff) e CI com GitHub Actions | ✅ concluída |
@@ -30,7 +94,7 @@
 | 7 | Qualidade do modelo como qualidade de dados + revisão humana | ✅ concluída |
 | 8 | Fundação na AWS com Terraform (orçamento, S3, IAM) | ✅ concluída |
 | 9 | Lakehouse no Amazon S3 (opcional, ligado por configuração) | ✅ concluída |
-| 10 | Fechamento: arquitetura, custos e aprendizados | ⏳ |
+| 10 | Fechamento: arquitetura, custos e aprendizados | ✅ concluída |
 
 ## Como executar (revamp)
 
@@ -52,6 +116,8 @@ docker compose up --build
 Na primeira execução, o pipeline baixa o modelo (16 MB, do GitHub Release) e classifica todas as imagens do dataset uma vez; com as 12 mil imagens reais, isso leva alguns minutos na CPU. Nas execuções seguintes, só imagens novas são classificadas.
 
 Para ver o streaming rodando sem parar (câmeras → classificador → Bronze), suba também o perfil `streaming`: `docker compose --profile streaming up`. As mensagens de cada tópico aparecem no Redpanda Console.
+
+Para gravar no Amazon S3 em vez do SeaweedFS, veja a [etapa 9](#etapa-9--lakehouse-no-amazon-s3); a infraestrutura está em `infra/terraform/` (etapa 8).
 
 Na primeira vez, se for usar os serviços de streaming avulsos (`--profile streaming`), construa a imagem antes com `docker compose build pipeline`.
 
@@ -76,11 +142,13 @@ $env:ECOSORT_TEST_KAFKA_BOOTSTRAP = "localhost:29092"
 pytest -m integration -v
 ```
 
-O mesmo roda no GitHub Actions a cada push (`.github/workflows/ci.yml`): lint e testes de unidade; Spark, Great Expectations e dbt de ponta a ponta (Bronze → Gold); integração contra um Redpanda descartável; e validação do `docker-compose.yml`.
+O mesmo roda no GitHub Actions a cada push (`.github/workflows/ci.yml`), em 6 jobs: lint e testes de unidade; treino do modelo num teste rápido em CPU (e o modelo publicado, conferido pelo SHA-256); Spark, Great Expectations e dbt de ponta a ponta (Bronze → Gold); integração contra um Redpanda descartável; validação do `docker-compose.yml`; e `terraform fmt` e `validate`, sem credenciais da AWS.
 
 As instruções do projeto original estão preservadas mais abaixo como registro histórico; onde divergirem, valem as desta seção.
 
-## Decisões e aprendizados
+## Diário das etapas: decisões e aprendizados
+
+Uma seção por etapa, na ordem em que foram feitas: o que mudou, por quê, e o que deu errado no caminho.
 
 ### Etapa 0 — Fork e linha de base
 
@@ -354,16 +422,46 @@ Para desfazer tudo: `terraform destroy`. Com arquivos nos buckets, é preciso es
 
 **Bug encontrado na primeira execução:** o `.env.aws` foi copiado sem trocar `<conta>` pelo número da conta. O pipeline parou antes de gravar qualquer coisa (bom), mas com um erro de validação do botocore cheio de expressões regulares, e tentou 4 vezes (ruim: um `.env` errado não se resolve tentando de novo). Agora os nomes dos buckets são validados quando a configuração é lida, com uma mensagem que diz o que fazer, e essa validação roda no início do fluxo, fora das tarefas com novas tentativas. Um teste reproduz o caso.
 
+**Bug no teste da correção, pego pelo CI:** o teste novo dos nomes válidos chamava `get_settings()`, que também cria as pastas de dados, e eu tinha esquecido de apontar uma delas para a pasta temporária. No CI, criar `/data` deu `PermissionError`. Na minha máquina de testes passou porque eu rodava como administrador, e no Windows passou criando uma pasta `C:\data` vazia de verdade. Agora o teste chama só a validação, sem efeito colateral. Para reproduzir o CI fielmente, a suíte passou a ser conferida também com um usuário sem privilégios.
+
 **Como usar** (com `aws login --profile ecosort` feito e o `.env.aws` preenchido):
 ```powershell
 aws configure export-credentials --profile ecosort-pipeline --format powershell | Out-String | Invoke-Expression
 docker compose up --build
 ```
-Para voltar ao modo local: renomeie o `.env.aws` (por exemplo, para `.env.aws.off`) e feche o terminal, o que apaga as credenciais da memória.
+Para voltar ao modo local: renomeie o `.env.aws` (por exemplo, para `.env.aws.off`) e feche o terminal, o que apaga as credenciais da memória. O `.gitignore` ignora `.env.aws*` (com exceção do `.env.aws.example`): na primeira versão ele ignorava só o nome exato `.env.aws`, e o arquivo renomeado apareceu no `git status`. Foi pego na conferência antes do commit.
+
+### Etapa 10 — Fechamento
+
+**O que mudou:** o topo deste README virou uma vitrine (resumo, arquitetura, números e principais aprendizados) e as seções de cada etapa viraram este diário.
+
+**Custos**
+
+| Onde | Quanto | Por quê |
+|---|---|---|
+| Treino do modelo | US$ 0 | GPU gratuita dos Kaggle Notebooks |
+| Pipeline (Docker) | US$ 0 | roda inteiro no computador |
+| CI (GitHub Actions) | US$ 0 | gratuito para repositório público |
+| Modelo publicado | US$ 0 | GitHub Release |
+| AWS | US$ 0 cobrado | plano Free: o uso (uns 7 MB no S3 e algumas centenas de requisições) sai dos créditos de US$ 100 |
+
+**A infraestrutura na AWS fica de pé até a conta fechar** (o plano Free termina em junho de 2027). O custo é desprezível e coberto pelos créditos, e o modo S3 pode ser rodado de novo para demonstração. Quando o plano terminar, a própria AWS fecha a conta. Para desfazer antes, é preciso esvaziar os buckets (inclusive as versões antigas, por causa do versionamento) e rodar `terraform destroy` em `infra/terraform/`.
+
+**O que eu faria em seguida**
+- **Banco do Prefect num volume do Docker:** hoje ele é um SQLite numa pasta do Windows montada no container, combinação que gerou `database is locked` e `disk I/O error` em algumas execuções (sem afetar os dados).
+- **DuckDB sem trocar o arquivo:** o dbt recria o `ecosort.duckdb` a cada execução, e quem estiver conectado (DBeaver, Metabase) fica preso ao arquivo antigo até reconectar.
+- **Spark gravando direto no S3** (conector `s3a`), em vez de gravar no disco e copiar: a promoção da Silver no S3 levou 2 minutos por causa dos 88 arquivos copiados um a um.
+- **Revisão em tempo real no streaming e volta da resposta humana:** um tópico `residuos-revisao` para o operador da esteira e a resposta de quem revisou virando rótulo para o próximo treino. Hoje a regra de revisão existe num lugar só (o dbt); levá-la ao streaming exigiria a mesma regra em Python, com um teste garantindo que as duas concordam.
+- **Calibrar a confiança do modelo** (*temperature scaling*): o modelo é subconfiante (confiança média de 0,91 para 95,9% de acerto). Calibrado, o limiar de 0,80 passaria a significar o que parece.
+- **Versionar o dashboard do Metabase:** a configuração dele vive dentro do container e já se perdeu uma vez.
+- **Atualizar o Prefect:** a versão 2 emite avisos de funções obsoletas do Pydantic a cada execução.
+- **Estado remoto do Terraform** (S3 com trava), se o projeto passasse a ter mais de uma pessoa.
 
 ---
 
 ## Projeto original — EcoSort Lakehouse Docker Ready
+
+> Documentação do projeto original, preservada como registro histórico. Algumas partes estão desatualizadas (MinIO, Kafka + Zookeeper); onde divergir, vale a seção [Como executar](#como-executar-revamp).
 
 Implementação funcional do protótipo EcoSort, seguindo os documentos do repositório `leonardoamaral90/uniceub_ecosort_eng216` e usando a base Kaggle `sumn2u/garbage-classification-v2`.
 
